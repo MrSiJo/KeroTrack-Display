@@ -10,6 +10,7 @@
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <time.h>
+#include "monitor.h"
 
 // MQTT settings
 #define XPT2046_IRQ 36   // T_IRQ
@@ -26,7 +27,8 @@ static const uint32_t SCREEN1_HOLD_MS = 60000;
 static const uint32_t SCREEN2_HOLD_MS = 30000;
 static const uint32_t SCREEN3_HOLD_MS = 30000;
 static const uint32_t SCREEN4_HOLD_MS = 30000;
-#define MIN_ORDER_LITRES 500
+static const uint32_t SCREEN5_HOLD_MS = 30000;
+static const long SENSOR_TIMEOUT = 90 * 60; // KeroTrack watchdog default
 
 SPIClass touchscreenSPI = SPIClass(VSPI);
 XPT2046_Touchscreen touchscreen(XPT2046_CS, XPT2046_IRQ);
@@ -123,7 +125,15 @@ enum MqttState { MQTT_DOWN, MQTT_RECONNECTING, MQTT_UP };
 static MqttState mqtt_state = MQTT_DOWN;
 static unsigned long last_mqtt_attempt_ms = 0;
 static unsigned long mqtt_backoff_ms = 1000;
-static unsigned long last_mqtt_msg_ms = 0;  // wall-clock of last received message
+static time_t level_stamp = 0;
+static time_t last_refill_stamp = 0;
+
+struct Buying {
+  String state, order_by;
+  time_t updated = 0, quoted = 0;
+  float room = 0, minimum = 0, price = 0;
+};
+static Buying buying;
 
 // Weather icons (defined in icon_*.c files in the sketch directory).
 LV_IMG_DECLARE(icon_blizzard);
@@ -180,7 +190,7 @@ typedef struct {
   lv_obj_t *lbl_pct;
   lv_obj_t *lbl_litres;
   lv_obj_t *bar_fill;       // an lv_bar inside content
-  lv_obj_t *lbl_empty_date; // "Empty 23 Aug 2026 - 47 days"
+  lv_obj_t *lbl_forecast; // Reserve date and countdown
 } screen1_widgets_t;
 
 typedef struct {
@@ -228,6 +238,9 @@ static lv_obj_t *screen1 = nullptr;
 static lv_obj_t *screen2 = nullptr;
 static lv_obj_t *screen3 = nullptr;
 static lv_obj_t *screen4 = nullptr;
+static lv_obj_t *screen5 = nullptr;
+static screen_chrome_t buying_chrome;
+static lv_obj_t *buy_action, *buy_detail, *buy_room, *buy_date;
 static int current_screen = 1;
 static lv_timer_t *auto_switch_timer = nullptr;
 
@@ -237,7 +250,8 @@ const unsigned long screen_switch_debounce = 400; // ms
 
 // Analysis data structure
 struct OilTankAnalysis {
-    float estimated_days_remaining = 0;
+    String forecast_basis;
+    time_t analysed = 0;
     String estimated_empty_date;                   // "YYYY-MM-DD HH:MM:SS"
     float total_consumption_since_refill = 0;
     int   days_since_refill = 0;
@@ -247,11 +261,18 @@ struct OilTankAnalysis {
 };
 OilTankAnalysis oilTankAnalysis;
 
+static bool advice_current(time_t now) {
+  return recent(level_stamp, now, SENSOR_TIMEOUT) && recent(buying.updated, now)
+      && buying.updated >= last_refill_stamp
+      && (buying.state != "buy_now" || (buying.price > 0 && recent(buying.quoted, now)));
+}
+
 // Forward declarations
 void create_screen1();
 void create_screen2();
 void create_screen3();
 void create_screen4();
+void create_screen5();
 void switch_screen();
 void auto_switch_cb(lv_timer_t *timer);
 void show_boot_screen();
@@ -409,6 +430,7 @@ void setup() {
   // --- Connect to MQTT with loaded config ---
   if (mqtt_is_configured) {
     Serial.println("Setting up MQTT client...");
+    if (!mqttClient.setBufferSize(2048)) Serial.println("MQTT buffer resize failed");
     mqttClient.setServer(mqtt_broker, mqtt_port);
     mqttClient.setCallback(mqtt_callback);
     unsigned long mqttAttemptTime = millis();
@@ -423,6 +445,7 @@ void setup() {
         mqttClient.subscribe("oiltank/analysis");
         Serial.println("Subscribed to topic: oiltank/analysis");
         mqttClient.subscribe("oiltank/cost_analysis");
+        mqttClient.subscribe("oiltank/buying");
         Serial.println("Subscribed to topic: oiltank/cost_analysis");
         mqtt_state = MQTT_UP;
         mqtt_backoff_ms = 1000;
@@ -443,6 +466,7 @@ void setup() {
   create_screen2();
   create_screen3();
   create_screen4();
+  create_screen5();
   lv_scr_load(screen1);
   current_screen = 1;
   // Set up auto-switch timer with screen-1 hold duration; load_screen() updates
@@ -461,6 +485,7 @@ void setup() {
   lv_obj_add_event_cb(screen2, tap_cb, LV_EVENT_CLICKED, NULL);
   lv_obj_add_event_cb(screen3, tap_cb, LV_EVENT_CLICKED, NULL);
   lv_obj_add_event_cb(screen4, tap_cb, LV_EVENT_CLICKED, NULL);
+  lv_obj_add_event_cb(screen5, tap_cb, LV_EVENT_CLICKED, NULL);
   lv_timer_create(update_status_bars_cb, 1000, NULL);
 
   // NTP time sync
@@ -503,6 +528,7 @@ static void mqtt_try_reconnect() {
     mqttClient.subscribe("oiltank/level");
     mqttClient.subscribe("oiltank/analysis");
     mqttClient.subscribe("oiltank/cost_analysis");
+    mqttClient.subscribe("oiltank/buying");
     mqtt_state = MQTT_UP;
     mqtt_backoff_ms = 1000;
   } else {
@@ -1055,7 +1081,7 @@ static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *do
 void create_screen1() {
   if (screen1) lv_obj_clean(screen1);
   else screen1 = lv_obj_create(NULL);
-  create_chrome(screen1, &s1.chrome, "*...");
+  create_chrome(screen1, &s1.chrome, "*....");
 
   lv_obj_t *c = s1.chrome.content;
 
@@ -1089,18 +1115,18 @@ void create_screen1() {
   lv_obj_set_style_radius(s1.bar_fill, 6, LV_PART_INDICATOR);
   lv_obj_add_flag(s1.bar_fill, LV_OBJ_FLAG_EVENT_BUBBLE);
 
-  s1.lbl_empty_date = lv_label_create(c);
-  lv_label_set_text(s1.lbl_empty_date, "Empty --\n-- days");
-  lv_obj_set_style_text_font(s1.lbl_empty_date, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s1.lbl_empty_date, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
-  lv_obj_set_style_text_align(s1.lbl_empty_date, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-  lv_obj_align(s1.lbl_empty_date, LV_ALIGN_TOP_MID, 0, 188);
+  s1.lbl_forecast = lv_label_create(c);
+  lv_label_set_text(s1.lbl_forecast, "Waiting for forecast");
+  lv_obj_set_style_text_font(s1.lbl_forecast, &lv_font_montserrat_16, LV_PART_MAIN);
+  lv_obj_set_style_text_color(s1.lbl_forecast, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
+  lv_obj_set_style_text_align(s1.lbl_forecast, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+  lv_obj_align(s1.lbl_forecast, LV_ALIGN_TOP_MID, 0, 188);
 }
 
 void create_screen2() {
   if (screen2) lv_obj_clean(screen2);
   else screen2 = lv_obj_create(NULL);
-  create_chrome(screen2, &s2.chrome, ".*..");
+  create_chrome(screen2, &s2.chrome, ".*...");
 
   lv_obj_t *c = s2.chrome.content;
 
@@ -1177,7 +1203,7 @@ void create_screen2() {
 void create_screen3() {
   if (screen3) lv_obj_clean(screen3);
   else screen3 = lv_obj_create(NULL);
-  create_chrome(screen3, &s3.chrome, "..*.");
+  create_chrome(screen3, &s3.chrome, "..*..");
 
   lv_obj_t *c = s3.chrome.content;
 
@@ -1264,7 +1290,7 @@ void create_screen3() {
 void create_screen4() {
   if (screen4) lv_obj_clean(screen4);
   else screen4 = lv_obj_create(NULL);
-  create_chrome(screen4, &s4.chrome, "...*");
+  create_chrome(screen4, &s4.chrome, "...*.");
 
   lv_obj_t *c = s4.chrome.content;
 
@@ -1330,7 +1356,7 @@ void create_screen4() {
 }
 
 // Format "2026-08-23 14:32:00" -> "23 Aug 2026". Returns false on parse failure.
-static bool format_empty_date(const String &iso, char *out, size_t cap) {
+static bool format_date(const String &iso, char *out, size_t cap) {
   if (iso.length() < 10) return false;
   static const char *MONTHS[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
   int year = iso.substring(0, 4).toInt();
@@ -1347,9 +1373,74 @@ static uint32_t pct_color(float pct) {
   return 0xff5555;                   // red
 }
 
+static lv_obj_t *buy_label(int y, const lv_font_t *font, uint32_t color) {
+  lv_obj_t *label = lv_label_create(buying_chrome.content);
+  lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
+  lv_obj_set_style_text_color(label, lv_color_hex(color), LV_PART_MAIN);
+  lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
+  lv_label_set_text(label, "");
+  return label;
+}
+
+void create_screen5() {
+  screen5 = lv_obj_create(NULL);
+  create_chrome(screen5, &buying_chrome, "....*");
+  lv_obj_t *title = buy_label(21, &lv_font_montserrat_14, 0xaaaaaa);
+  lv_obj_set_style_text_letter_space(title, 3, LV_PART_MAIN);
+  lv_label_set_text(title, "BUYING ADVICE");
+  buy_action = buy_label(54, &lv_font_montserrat_28, 0xeeeeee);
+  lv_label_set_text(buy_action, "Waiting");
+  buy_detail = buy_label(104, &lv_font_montserrat_20, 0xeeeeee);
+  buy_room = buy_label(154, &lv_font_montserrat_16, 0xaaaaaa);
+  buy_date = buy_label(187, &lv_font_montserrat_16, 0xaaaaaa);
+}
+
+static void update_screen5() {
+  if (!screen5) return;
+  char detail[40] = {}, room[40] = {}, date[40] = {}, order[16];
+  time_t now = time(nullptr);
+  const char *action = "Waiting";
+  uint32_t color = 0xffb74d;
+  if (!recent(level_stamp, now, SENSOR_TIMEOUT)) {
+    snprintf(detail, sizeof(detail), "%s", age_seconds(level_stamp, now) < 0 ?
+             "Sensor or clock" : "Sensor delayed");
+  } else if (!advice_current(now)) {
+    snprintf(detail, sizeof(detail), "Advice update due");
+  } else {
+    const String &state = buying.state;
+    action = buy_title(state.c_str());
+    if (state == "buy_now") color = 0x4ade80;
+    else if (state == "overdue") color = 0xff5555;
+    else if (state == "wait" || state == "no_room") color = 0x88a0c0;
+    if (state == "no_room") {
+      if (buying.minimum > 0) snprintf(detail, sizeof(detail), "%.0f L minimum", buying.minimum);
+    } else if (buying.price > 0 && recent(buying.quoted, now)) {
+      snprintf(detail, sizeof(detail), "%.2f p/L all in", buying.price);
+    } else {
+      snprintf(detail, sizeof(detail), "No current quote");
+    }
+    if (buying.minimum > 0 && state != "unknown")
+      snprintf(room, sizeof(room), "Safe space: %d L", buying.room > 0 ? (int)buying.room : 0);
+    if (format_date(buying.order_by, order, sizeof(order)))
+      snprintf(date, sizeof(date), "Order by %s", order);
+  }
+  lv_label_set_text(buy_action, action);
+  lv_obj_set_style_text_color(buy_action, lv_color_hex(color), LV_PART_MAIN);
+  lv_label_set_text(buy_detail, detail);
+  lv_label_set_text(buy_room, room);
+  lv_label_set_text(buy_date, date);
+}
+
 static void update_screen1() {
   if (!screen1) return;
   char buf[40];
+  if (!level_stamp) {
+    lv_label_set_text(s1.lbl_pct, "--%");
+    lv_label_set_text(s1.lbl_litres, "-- L");
+    lv_label_set_text(s1.lbl_forecast, "Waiting for sensor");
+    lv_bar_set_value(s1.bar_fill, 0, LV_ANIM_OFF);
+    return;
+  }
   // Hero %
   snprintf(buf, sizeof(buf), "%.0f%%", oilTankData.percentage_remaining);
   lv_label_set_text(s1.lbl_pct, buf);
@@ -1365,14 +1456,27 @@ static void update_screen1() {
   if (v < 0) v = 0; if (v > 100) v = 100;
   lv_bar_set_value(s1.bar_fill, v, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(s1.bar_fill, lv_color_hex(col), LV_PART_INDICATOR);
-  // Empty date
   char date_buf[16];
-  if (format_empty_date(oilTankAnalysis.estimated_empty_date, date_buf, sizeof(date_buf))) {
-    snprintf(buf, sizeof(buf), "Empty %s\n%.0f days", date_buf, oilTankAnalysis.estimated_days_remaining);
+  time_t now = time(nullptr);
+  time_t target = local_stamp(oilTankAnalysis.estimated_empty_date.c_str());
+  const String &basis = oilTankAnalysis.forecast_basis;
+  if (!recent(level_stamp, now, SENSOR_TIMEOUT)) {
+    snprintf(buf, sizeof(buf), "%s", age_seconds(level_stamp, now) < 0 ?
+             "Check sensor or clock" : "Sensor delayed");
+  } else if (!recent(oilTankAnalysis.analysed, now, 8 * 86400L) ||
+             oilTankAnalysis.analysed < last_refill_stamp) {
+    // Analysis runs weekly by default.
+    snprintf(buf, sizeof(buf), "Waiting for forecast");
+  } else if (target && format_date(oilTankAnalysis.estimated_empty_date, date_buf, sizeof(date_buf))) {
+    const char *label = basis == "reserve" ? "Reserve" : basis == "empty" ? "Empty" : "Forecast";
+    int days = days_until(target, now);
+    if (days > 0) snprintf(buf, sizeof(buf), "%s %s\n%d day%s", label, date_buf, days, days == 1 ? "" : "s");
+    else snprintf(buf, sizeof(buf), "%s %s", label, date_buf);
   } else {
-    snprintf(buf, sizeof(buf), "%.0f days remaining", oilTankAnalysis.estimated_days_remaining);
+    snprintf(buf, sizeof(buf), "%s", basis == "reserve" ?
+             "Reserve beyond\nforecast range" : "Forecast unavailable");
   }
-  lv_label_set_text(s1.lbl_empty_date, buf);
+  lv_label_set_text(s1.lbl_forecast, buf);
 }
 
 static void update_screen2() {
@@ -1434,8 +1538,9 @@ static void update_screen3() {
   snprintf(buf, sizeof(buf), "%.1f", oilTankData.current_ppl);
   lv_label_set_text(s3.lbl_ppl, buf);
 
-  // 500L threshold styling on the to-fill cell
-  bool order_ready = oilTankData.litres_to_order >= MIN_ORDER_LITRES;
+  // Tank capacity includes the safety margin. Use the planner's safe room.
+  bool order_ready = advice_current(time(nullptr)) && buying.minimum > 0 &&
+      buying.room >= buying.minimum && buying.state != "no_room";
   if (order_ready) {
     lv_obj_set_style_bg_opa(s3.cell_to_fill, LV_OPA_30, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s3.cell_to_fill, lv_color_hex(0x1e3d2a), LV_PART_MAIN);
@@ -1542,6 +1647,7 @@ static void apply_leak_state() {
   apply_leak_to(&s2.chrome, leak);
   apply_leak_to(&s3.chrome, leak);
   apply_leak_to(&s4.chrome, leak);
+  apply_leak_to(&buying_chrome, leak);
 }
 
 void update_oiltank_ui() {
@@ -1549,21 +1655,7 @@ void update_oiltank_ui() {
   update_screen1();
   update_screen2();
   update_screen3();
-}
-
-static void format_age(char *out, size_t cap, unsigned long age_ms) {
-  if (last_mqtt_msg_ms == 0) { snprintf(out, cap, "--"); return; }
-  unsigned long s = age_ms / 1000;
-  if (s < 60)        snprintf(out, cap, "%lus ago", s);
-  else if (s < 3600) snprintf(out, cap, "%lum ago", s / 60);
-  else               snprintf(out, cap, "%luh ago", s / 3600);
-}
-
-static lv_color_t age_color(unsigned long age_ms) {
-  if (last_mqtt_msg_ms == 0)         return lv_color_hex(0x88a0c0);
-  if (age_ms > 60UL * 60UL * 1000UL) return lv_color_hex(0xff5555); // > 60 min: red
-  if (age_ms > 10UL * 60UL * 1000UL) return lv_color_hex(0xffb74d); // > 10 min: amber
-  return lv_color_hex(0x88a0c0);
+  update_screen5();
 }
 
 static lv_color_t mqtt_dot_color() {
@@ -1593,21 +1685,44 @@ static void update_one_status_bar(status_bar_widgets_t *sb) {
     lv_color_hex(wifi_ok ? 0x88a0c0 : 0x554455), LV_PART_MAIN);
   // Age
   char age_buf[16];
-  unsigned long age = millis() - last_mqtt_msg_ms;
-  format_age(age_buf, sizeof(age_buf), age);
+  long age = age_seconds(level_stamp, now);
+  if (age < 0)       snprintf(age_buf, sizeof(age_buf), "--");
+  else if (age < 60) snprintf(age_buf, sizeof(age_buf), "%lds ago", age);
+  else if (age < 3600) snprintf(age_buf, sizeof(age_buf), "%ldm ago", age / 60);
+  else if (age < 86400) snprintf(age_buf, sizeof(age_buf), "%ldh ago", age / 3600);
+  else snprintf(age_buf, sizeof(age_buf), "%ldd ago", age / 86400);
   lv_label_set_text(sb->lbl_age, age_buf);
-  lv_obj_set_style_text_color(sb->lbl_age, age_color(age), LV_PART_MAIN);
+  lv_obj_set_style_text_color(sb->lbl_age, lv_color_hex(
+      age >= SENSOR_TIMEOUT ? 0xff5555 : age >= 3600 ? 0xffb74d : 0x88a0c0), LV_PART_MAIN);
 }
 
 static void update_status_bars_cb(lv_timer_t *t) {
   update_one_status_bar(&s1.chrome.sb);
   update_one_status_bar(&s2.chrome.sb);
   update_one_status_bar(&s3.chrome.sb);
+  update_one_status_bar(&buying_chrome.sb);
   update_one_status_bar(&s4.chrome.sb);
+  // Re-evaluate expiry and midnight even if MQTT goes silent.
+  static time_t last_minute = 0;
+  time_t minute = time(nullptr) / 60;
+  if (minute != last_minute) {
+    last_minute = minute;
+    update_screen1();
+    update_screen3();
+    update_screen5();
+  }
 }
 
 static void parse_level(JsonDocument &doc) {
-  if (!doc["date"].isNull()) oilTankData.date = doc["date"].as<String>();
+  // A rejected echo must not replace the last trusted level or reset its age.
+  if (strstr(doc["raw_flags"] | "", "noise_suppressed")) return;
+  oilTankData.date = doc["date"] | "";
+  level_stamp = local_stamp(oilTankData.date.c_str());
+  if (!doc["litres_remaining"].is<float>() || !doc["percentage_remaining"].is<float>()) {
+    level_stamp = 0;
+    return;
+  }
+  if (doc["refill_detected"] == "y") last_refill_stamp = level_stamp;
   if (!doc["id"].isNull()) oilTankData.id = doc["id"].as<int>();
   if (!doc["temperature"].isNull()) oilTankData.temperature = doc["temperature"].as<float>();
   if (!doc["litres_remaining"].isNull()) oilTankData.litres_remaining = doc["litres_remaining"].as<float>();
@@ -1634,10 +1749,9 @@ static void parse_level(JsonDocument &doc) {
 }
 
 static void parse_analysis(JsonDocument &doc) {
-  if (!doc["estimated_days_remaining"].isNull())
-    oilTankAnalysis.estimated_days_remaining = doc["estimated_days_remaining"].as<float>();
-  if (!doc["estimated_empty_date"].isNull())
-    oilTankAnalysis.estimated_empty_date = doc["estimated_empty_date"].as<String>();
+  oilTankAnalysis.forecast_basis = doc["forecast_basis"] | "";
+  oilTankAnalysis.analysed = local_stamp(doc["latest_analysis_date"] | "");
+  oilTankAnalysis.estimated_empty_date = doc["estimated_empty_date"] | "";
   if (!doc["total_consumption_since_refill"].isNull())
     oilTankAnalysis.total_consumption_since_refill = doc["total_consumption_since_refill"].as<float>();
   if (!doc["days_since_refill"].isNull())
@@ -1678,12 +1792,19 @@ void mqtt_callback(char* topic, byte* payload, unsigned int length) {
     parse_analysis(doc);
   } else if (strcmp(topic, "oiltank/cost_analysis") == 0) {
     parse_cost(doc);
+  } else if (strcmp(topic, "oiltank/buying") == 0) {
+    buying.state = doc["state"] | "";
+    buying.updated = local_stamp(doc["updated_at"] | "");
+    buying.room = doc["headroom_l"] | 0.0f;
+    buying.minimum = doc["min_order_l"] | 0.0f;
+    buying.price = doc["best_ppl"] | 0.0f;
+    buying.quoted = local_stamp(doc["fetched_at"] | "");
+    buying.order_by = doc["order_by"] | "";
   } else {
     Serial.println("Unknown topic, ignoring.");
     return;
   }
 
-  last_mqtt_msg_ms = millis();
   update_oiltank_ui();
 }
 
@@ -1725,6 +1846,7 @@ static uint32_t hold_for(int screen) {
     case 1: return SCREEN1_HOLD_MS;
     case 2: return SCREEN2_HOLD_MS;
     case 3: return SCREEN3_HOLD_MS;
+    case 5: return SCREEN5_HOLD_MS;
     default: return SCREEN4_HOLD_MS;
   }
 }
@@ -1735,6 +1857,7 @@ static void load_screen(int n) {
     case 1: lv_scr_load(screen1); break;
     case 2: lv_scr_load(screen2); break;
     case 3: lv_scr_load(screen3); break;
+    case 5: lv_scr_load(screen5); break;
     default: n = 4; lv_scr_load(screen4); break;
   }
   if (auto_switch_timer) {
@@ -1745,7 +1868,7 @@ static void load_screen(int n) {
 
 void switch_screen() {
   int next = current_screen + 1;
-  if (next > 4) next = 1;
+  if (next > 5) next = 1;
   load_screen(next);
 }
 

@@ -1,9 +1,9 @@
 # KeroTrack Display
 
-A four-screen oil-tank dashboard for the ESP32-2432S028R "CYD" (Cheap Yellow
+A five-screen oil-tank dashboard for the ESP32-2432S028R "CYD" (Cheap Yellow
 Display, 2.8" 240×320 ILI9341 with resistive touch). Subscribes to a
 [KeroTrack v2](https://github.com/MrSiJo/KeroTrack) MQTT broker and surfaces
-tank level, consumption, cost, and current weather in a touch-cycling UI.
+tank level, consumption, cost, weather and buying advice.
 
 Originally forked from [Aura](https://github.com/Surrey-Homeware/Aura) — the
 weather screen reuses Aura's icon set and Latin Montserrat font files (see
@@ -11,19 +11,19 @@ weather screen reuses Aura's icon set and Latin Montserrat font files (see
 
 ## Screens
 
-The display cycles through four screens with an asymmetric auto-rotate
+The display cycles through five screens with an asymmetric auto-rotate
 (60s on screen 1, 30s on the others). Tap anywhere to advance and reset the
 hold timer for the new screen.
 
 | # | Screen | Hero | Supporting data |
 |---|--------|------|-----------------|
-| 1 | At-a-glance | `73%` (colour-coded green/amber/red) | litres remaining, level bar, "Empty 23 Aug 2026 / 47 days" |
+| 1 | At-a-glance | `73%` (colour-coded green/amber/red) | litres remaining, level bar, reserve date and countdown, or a labelled empty-date estimate when using the fallback model |
 | 2 | Consumption | `285 L` used since refill | days since refill, hot-water vs heating split bar with daily L breakdown, avg L/day burn, "↑ refill detected today" flag |
-| 3 | Cost | `243` avg monthly (gold tint, `(GBP)` cue) | weekly + annual cost, cost-to-fill cell with 500L order-ready threshold (green tint + pip when ≥ 500L), current p/L |
+| 3 | Cost | `243` avg monthly (gold tint, `(GBP)` cue) | weekly and annual cost, cost to fill, current p/L and an indicator when the minimum delivery fits safely |
 | 4 | Weather | `12°` current temperature with condition icon | feels-like, condition descriptor, location, 3-day forecast strip with icons + day + high/low |
+| 5 | Buying advice | `Buy now`, `Wait`, `Order soon`, `Overdue` or `No room yet` | safe delivery space, all-in price or minimum delivery, order deadline when available |
 
-Bottom dot indicator (`*...`, `.*..`, `..*.`, `...*`) shows which screen is
-active. Order: 1 → 2 → 3 → 4 → 1.
+The dots at the bottom mark the active screen. After buying advice the display returns to the tank level.
 
 ## Status bar (every screen)
 
@@ -32,8 +32,10 @@ A 36px status bar sits across the top of every screen:
 - WiFi icon (dims when disconnected)
 - MQTT state dot (green = connected, amber = reconnecting, red = down)
 - NTP clock `HH:MM` in centre (blank until first sync; auto-applies UK BST/GMT)
-- Last-update age on the right (`2m ago`, `42m ago`, `3h ago`)
-  - Default light blue, turns amber after 10 min stale, red after 60 min
+- Age of the last trusted tank reading on the right, amber at 60 minutes and red at 90 minutes.
+  Reconnecting and receiving other MQTT topics cannot reset the age.
+  Stale readings pause the forecast and buying advice. Advice expires after
+  36 hours and a buy signal also needs a quote less than 36 hours old.
 
 ## Alerts
 
@@ -131,7 +133,8 @@ Subscribed by the device. All published by the
 | Topic | Used for |
 |-------|----------|
 | `oiltank/level` | percentage, litres, leak/refill flags, cost-to-fill, ppl, litres-to-order, current temperature |
-| `oiltank/analysis` | empty date, days remaining, days since refill, total used since refill, avg daily consumption, hot-water vs heating breakdown |
+| `oiltank/analysis` | forecast date and target (`forecast_basis`), days since refill, total used since refill, avg daily consumption, hot-water vs heating breakdown |
+| `oiltank/buying` | state, safe space, minimum order, all-in quote, order deadline, advice and quote timestamps |
 | `oiltank/cost_analysis` | avg daily/weekly/monthly/annual cost, latest refill amount/cost/ppl |
 
 A non-blocking reconnect helper runs in `loop()` with exponential backoff

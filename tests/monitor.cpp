@@ -21,7 +21,15 @@ int main() {
   assert(!recent(reading, reading + 36 * 3600));
   assert(recent(reading, reading + 86401));
   assert(!recent(reading, reading + 2*86400));
-  assert(!strcmp(buy_title("no_room"), "No room yet"));
+  assert(!strcmp(buy_title("no_room"), "No order\nneeded"));
+  assert(reserve_forecast("", "model"));
+  assert(reserve_forecast("", "nest"));
+  assert(!reserve_forecast("", "legacy"));
+  assert(!reserve_forecast("empty", "model"));
+  assert(reserve_forecast("reserve", ""));
+  assert(gauge_pixels(96) == 154);
+  assert(gauge_pixels(101) == 160);
+  assert(gauge_pixels(-5) == 0);
   assert(!strcmp(buy_title("deadline"), "Order soon"));
   assert(!strcmp(buy_title("buy_now"), "Buy now"));
   assert(!strcmp(buy_title("overdue"), "Overdue"));

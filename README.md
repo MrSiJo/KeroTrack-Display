@@ -17,11 +17,16 @@ hold timer for the new screen.
 
 | # | Screen | Hero | Supporting data |
 |---|--------|------|-----------------|
-| 1 | At-a-glance | `73%` (colour-coded green/amber/red) | litres remaining, level bar, reserve date and countdown, or a labelled empty-date estimate when using the fallback model |
-| 2 | Consumption | `285 L` used since refill | days since refill, hot-water vs heating split bar with daily L breakdown, avg L/day burn, "↑ refill detected today" flag |
-| 3 | Cost | `243` avg monthly (gold tint, `(GBP)` cue) | weekly and annual cost, cost to fill, current p/L and an indicator when the minimum delivery fits safely |
-| 4 | Weather | `12°` current temperature with condition icon | feels-like, condition descriptor, location, 3-day forecast strip with icons + day + high/low |
-| 5 | Buying advice | `Buy now`, `Wait`, `Order soon`, `Overdue` or `No room yet` | safe delivery space, all-in price or minimum delivery, order deadline when available |
+| 1 | Oil level | `73%` | litres remaining, segmented gauge, reserve countdown or a labelled empty-date estimate for the fallback model |
+| 2 | Consumption | `285 L` used since refill | elapsed days, seven-day and since-refill averages, estimated daily hot water and heating |
+| 3 | Cost | `£39` monthly average | weekly and annual cost, national index in pence per litre |
+| 4 | Weather | `12°` and condition icon | location, feels-like temperature, three days of highs and lows |
+| 5 | Buying advice | `Buy now`, `Wait`, `Order soon`, `Overdue` or `No order needed` | safe space, all-in price and deadline when available, or the minimum delivery and paused quotes when it won't fit |
+
+When the normal projection never reaches reserve during its 365-day window,
+KeroTrack publishes a null date and 700 as a sentinel. The display shows
+“Over 1 year”. For older retained messages without `forecast_basis`, the
+`nest` and `model` heating estimates identify the reserve projection.
 
 The dots at the bottom mark the active screen. After buying advice the display returns to the tank level.
 

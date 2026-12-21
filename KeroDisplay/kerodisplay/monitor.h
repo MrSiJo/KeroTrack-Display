@@ -44,9 +44,20 @@ inline int days_until(time_t forecast, time_t now) {
   return (int)((difftime(mktime(&t), today) + 43200) / 86400);
 }
 
+// Older retained analyses distinguish the projection from the flat-rate
+// fallback only by the heating model. Explicit targets always take priority.
+inline bool reserve_forecast(const char *basis, const char *model) {
+  if (*basis) return !strcmp(basis, "reserve");
+  return !strcmp(model, "model") || !strcmp(model, "nest");
+}
+
+inline int gauge_pixels(float percent) {
+  return percent <= 0 ? 0 : percent >= 100 ? 160 : int(percent * 1.6f + 0.5f);
+}
+
 inline const char *buy_title(const char *state) {
   if (!strcmp(state, "buy_now")) return "Buy now";
-  if (!strcmp(state, "no_room")) return "No room yet";
+  if (!strcmp(state, "no_room")) return "No order\nneeded";
   if (!strcmp(state, "overdue")) return "Overdue";
   if (!strcmp(state, "deadline")) return "Order soon";
   if (!strcmp(state, "wait")) return "Wait";

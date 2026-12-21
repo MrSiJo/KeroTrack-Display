@@ -77,9 +77,9 @@ OilTankData oilTankData;
 
 struct OilTankCost {
     float avg_daily_cost = 0;
-    float avg_weekly_cost = 0;
-    float avg_monthly_cost = 0;
-    float avg_annual_cost = 0;
+    float avg_weekly_cost = -1;
+    float avg_monthly_cost = -1;
+    float avg_annual_cost = -1;
     float latest_refill_amount = 0;
     float latest_refill_cost = 0;
     float latest_refill_ppl = 0;
@@ -189,7 +189,8 @@ typedef struct {
   screen_chrome_t chrome;
   lv_obj_t *lbl_pct;
   lv_obj_t *lbl_litres;
-  lv_obj_t *bar_fill;       // an lv_bar inside content
+  lv_obj_t *gauge;
+  lv_obj_t *lbl_target;
   lv_obj_t *lbl_forecast; // Reserve date and countdown
 } screen1_widgets_t;
 
@@ -202,7 +203,7 @@ typedef struct {
   lv_obj_t *lbl_hw_legend;
   lv_obj_t *lbl_heat_legend;
   lv_obj_t *lbl_avg_burn;
-  lv_obj_t *lbl_refill_note;
+  lv_obj_t *lbl_refill_avg;
 } screen2_widgets_t;
 
 typedef struct {
@@ -210,10 +211,6 @@ typedef struct {
   lv_obj_t *lbl_avg_monthly;
   lv_obj_t *lbl_avg_weekly;
   lv_obj_t *lbl_avg_annual;
-  lv_obj_t *cell_to_fill;
-  lv_obj_t *lbl_cost_to_fill;
-  lv_obj_t *lbl_to_fill_label;
-  lv_obj_t *pip;
   lv_obj_t *lbl_ppl;
 } screen3_widgets_t;
 
@@ -225,7 +222,8 @@ typedef struct {
   lv_obj_t *lbl_location;     // location name
   lv_obj_t *daily_icon[3];    // 3-day forecast row icons (20x20 native)
   lv_obj_t *daily_day[3];     // "Today" / day-of-week labels
-  lv_obj_t *daily_range[3];   // "14° / 8°" temp ranges
+  lv_obj_t *daily_high[3];
+  lv_obj_t *daily_low[3];
 } screen4_widgets_t;
 
 static screen1_widgets_t s1;
@@ -241,6 +239,7 @@ static lv_obj_t *screen4 = nullptr;
 static lv_obj_t *screen5 = nullptr;
 static screen_chrome_t buying_chrome;
 static lv_obj_t *buy_action, *buy_detail, *buy_room, *buy_date;
+static lv_obj_t *buy_key, *buy_badge, *buy_pause;
 static int current_screen = 1;
 static lv_timer_t *auto_switch_timer = nullptr;
 
@@ -251,13 +250,14 @@ const unsigned long screen_switch_debounce = 400; // ms
 // Analysis data structure
 struct OilTankAnalysis {
     String forecast_basis;
+    bool beyond_year = false;
     time_t analysed = 0;
     String estimated_empty_date;                   // "YYYY-MM-DD HH:MM:SS"
-    float total_consumption_since_refill = 0;
-    int   days_since_refill = 0;
-    float avg_daily_consumption_l = 0;
-    float estimated_daily_hot_water_consumption_l = 0;
-    float estimated_daily_heating_consumption_l = 0;
+    float total_consumption_since_refill = -1;
+    int   days_since_refill = -1;
+    float avg_daily_consumption_l = -1;
+    float estimated_daily_hot_water_consumption_l = -1;
+    float estimated_daily_heating_consumption_l = -1;
 };
 OilTankAnalysis oilTankAnalysis;
 
@@ -277,6 +277,7 @@ void switch_screen();
 void auto_switch_cb(lv_timer_t *timer);
 void show_boot_screen();
 void update_oiltank_ui();
+static void set_pages(lv_obj_t *dots, const char *pattern);
 static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *dots_str);
 static void handle_settings_root();
 static void handle_settings_save();
@@ -986,10 +987,8 @@ static void ribbon_pulse_anim(void *obj, int32_t v) {
 }
 
 static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *dots_str) {
-  // Background (matches existing dark theme)
-  lv_obj_set_style_bg_color(parent, lv_color_hex(0x181c24), LV_PART_MAIN);
-  lv_obj_set_style_bg_grad_color(parent, lv_color_hex(0x232a34), LV_PART_MAIN);
-  lv_obj_set_style_bg_grad_dir(parent, LV_GRAD_DIR_VER, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(parent, lv_color_hex(0x091625), LV_PART_MAIN);
+  lv_obj_set_style_bg_grad_dir(parent, LV_GRAD_DIR_NONE, LV_PART_MAIN);
   lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_pad_all(parent, 0, LV_PART_MAIN);
   lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
@@ -998,7 +997,9 @@ static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *do
   lv_obj_t *sb = lv_obj_create(parent);
   lv_obj_set_size(sb, SCREEN_WIDTH, 36);
   lv_obj_align(sb, LV_ALIGN_TOP_MID, 0, 0);
-  lv_obj_set_style_bg_opa(sb, LV_OPA_TRANSP, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(sb, lv_color_hex(0x112339), LV_PART_MAIN);
+  lv_obj_set_style_radius(sb, 0, LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_border_width(sb, 0, LV_PART_MAIN);
   lv_obj_set_style_pad_hor(sb, 8, LV_PART_MAIN);
   lv_obj_set_style_pad_ver(sb, 6, LV_PART_MAIN);
@@ -1021,7 +1022,7 @@ static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *do
   out->sb.lbl_clock = lv_label_create(sb);
   lv_label_set_text(out->sb.lbl_clock, "");
   lv_obj_set_style_text_font(out->sb.lbl_clock, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(out->sb.lbl_clock, lv_color_hex(0x88a0c0), LV_PART_MAIN);
+  lv_obj_set_style_text_color(out->sb.lbl_clock, lv_color_hex(0xf4f8ff), LV_PART_MAIN);
   lv_obj_align(out->sb.lbl_clock, LV_ALIGN_CENTER, 0, 0);
 
   out->sb.lbl_age = lv_label_create(sb);
@@ -1069,13 +1070,54 @@ static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *do
   lv_obj_clear_flag(out->content, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_flag(out->content, LV_OBJ_FLAG_EVENT_BUBBLE);
 
-  // --- Bottom dots indicator ---
-  out->dots = lv_label_create(parent);
-  lv_label_set_text(out->dots, dots_str);
-  lv_obj_set_style_text_font(out->dots, &lv_font_montserrat_20, LV_PART_MAIN);
-  lv_obj_set_style_text_color(out->dots, lv_color_hex(0x666666), LV_PART_MAIN);
-  lv_obj_set_style_text_letter_space(out->dots, 6, LV_PART_MAIN);
-  lv_obj_align(out->dots, LV_ALIGN_BOTTOM_MID, 0, -8);
+  out->dots = lv_obj_create(parent);
+  lv_obj_remove_style_all(out->dots);
+  lv_obj_remove_flag(out->dots, lv_obj_flag_t(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+  set_pages(out->dots, dots_str);
+}
+
+static void set_pages(lv_obj_t *dots, const char *pattern) {
+  lv_obj_clean(dots);
+  int x = 0;
+  for (; *pattern; ++pattern) {
+    bool active = *pattern == '*';
+    int w = active ? 18 : 6;
+    lv_obj_t *mark = lv_obj_create(dots);
+    lv_obj_remove_style_all(mark);
+    lv_obj_remove_flag(mark, lv_obj_flag_t(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_size(mark, w, 6);
+    lv_obj_set_pos(mark, x, 0);
+    lv_obj_set_style_radius(mark, 3, 0);
+    lv_obj_set_style_bg_color(mark, lv_color_hex(active ? 0xf4f8ff : 0x506881), 0);
+    lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+    x += w + 5;
+  }
+  lv_obj_set_size(dots, x ? x - 5 : 0, 6);
+  lv_obj_align(dots, LV_ALIGN_BOTTOM_MID, 0, -11);
+}
+
+static uint32_t pct_color(float pct);
+
+static void draw_gauge(lv_event_t *event) {
+  lv_area_t bounds;
+  lv_obj_get_coords(s1.gauge, &bounds);
+  int pixels = level_stamp ? gauge_pixels(oilTankData.percentage_remaining) : 0;
+  lv_draw_rect_dsc_t style;
+  lv_draw_rect_dsc_init(&style);
+  style.radius = 2;
+  style.bg_opa = LV_OPA_COVER;
+  for (int i = 0; i < 20; ++i) {
+    int x = bounds.x1 + (i * 21) / 2;
+    lv_area_t segment = {x, bounds.y1, x + 7, bounds.y2};
+    style.bg_color = lv_color_hex(0x29405a);
+    lv_draw_rect(lv_event_get_layer(event), &style, &segment);
+    if (pixels > 0) {
+      segment.x2 = x + min(pixels, 8) - 1;
+      style.bg_color = lv_color_hex(pct_color(oilTankData.percentage_remaining));
+      lv_draw_rect(lv_event_get_layer(event), &style, &segment);
+      pixels -= 8;
+    }
+  }
 }
 
 void create_screen1() {
@@ -1085,206 +1127,120 @@ void create_screen1() {
 
   lv_obj_t *c = s1.chrome.content;
 
-  s1.lbl_pct = lv_label_create(c);
-  lv_label_set_text(s1.lbl_pct, "--%");
-  lv_obj_set_style_text_font(s1.lbl_pct, &lv_font_montserrat_48, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s1.lbl_pct, lv_color_hex(0x4ade80), LV_PART_MAIN);
-  lv_obj_align(s1.lbl_pct, LV_ALIGN_TOP_MID, 0, 30);
+  auto label = [c](int y, const lv_font_t *font, uint32_t color, const char *text) {
+    lv_obj_t *obj = lv_label_create(c);
+    lv_obj_set_style_text_font(obj, font, 0);
+    lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+    lv_label_set_text(obj, text);
+    lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, y);
+    return obj;
+  };
+  label(14, &lv_font_montserrat_16, 0xb1c6df, "Oil level");
+  s1.lbl_pct = label(43, &lv_font_montserrat_48, 0x66efb4, "--%");
+  s1.lbl_litres = label(109, &lv_font_montserrat_28, 0xf4f8ff, "-- L");
+  s1.gauge = lv_obj_create(c);
+  lv_obj_remove_style_all(s1.gauge);
+  lv_obj_remove_flag(s1.gauge, lv_obj_flag_t(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+  lv_obj_set_size(s1.gauge, 207, 17);
+  lv_obj_align(s1.gauge, LV_ALIGN_TOP_MID, 0, 156);
+  lv_obj_add_event_cb(s1.gauge, draw_gauge, LV_EVENT_DRAW_MAIN, nullptr);
+  s1.lbl_target = label(197, &lv_font_montserrat_14, 0xb1c6df, "Reserve date");
+  s1.lbl_forecast = label(219, &lv_font_montserrat_20, 0xf4f8ff, "Awaiting forecast");
+}
 
-  lv_obj_t *sub = lv_label_create(c);
-  lv_label_set_text(sub, "OIL LEVEL");
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(sub, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_set_style_text_letter_space(sub, 3, LV_PART_MAIN);
-  lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 90);
+static lv_obj_t *metric_label(lv_obj_t *c, const char *text, const lv_font_t *font,
+                              uint32_t color, int y, int x = 0, lv_align_t align = LV_ALIGN_TOP_MID);
+static lv_obj_t *metric_label(lv_obj_t *c, const char *text, const lv_font_t *font,
+                              uint32_t color, int y, int x, lv_align_t align) {
+  lv_obj_t *label = lv_label_create(c);
+  lv_label_set_text(label, text);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+  lv_obj_align(label, align, x, y);
+  return label;
+}
 
-  s1.lbl_litres = lv_label_create(c);
-  lv_label_set_text(s1.lbl_litres, "-- L");
-  lv_obj_set_style_text_font(s1.lbl_litres, &lv_font_montserrat_28, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s1.lbl_litres, lv_color_hex(0xeeeeee), LV_PART_MAIN);
-  lv_obj_align(s1.lbl_litres, LV_ALIGN_TOP_MID, 0, 115);
-
-  s1.bar_fill = lv_bar_create(c);
-  lv_obj_set_size(s1.bar_fill, SCREEN_WIDTH - 40, 12);
-  lv_obj_align(s1.bar_fill, LV_ALIGN_TOP_MID, 0, 165);
-  lv_bar_set_range(s1.bar_fill, 0, 100);
-  lv_bar_set_value(s1.bar_fill, 0, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(s1.bar_fill, lv_color_hex(0x2a2f3a), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s1.bar_fill, lv_color_hex(0x4ade80), LV_PART_INDICATOR);
-  lv_obj_set_style_radius(s1.bar_fill, 6, LV_PART_MAIN);
-  lv_obj_set_style_radius(s1.bar_fill, 6, LV_PART_INDICATOR);
-  lv_obj_add_flag(s1.bar_fill, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-  s1.lbl_forecast = lv_label_create(c);
-  lv_label_set_text(s1.lbl_forecast, "Waiting for forecast");
-  lv_obj_set_style_text_font(s1.lbl_forecast, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s1.lbl_forecast, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
-  lv_obj_set_style_text_align(s1.lbl_forecast, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-  lv_obj_align(s1.lbl_forecast, LV_ALIGN_TOP_MID, 0, 188);
+static lv_obj_t *metric_strip(lv_obj_t *c, int x, int y, int width, int height, uint32_t color) {
+  lv_obj_t *strip = lv_obj_create(c);
+  lv_obj_remove_style_all(strip);
+  lv_obj_remove_flag(strip, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(strip, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(strip, lv_color_hex(color), 0);
+  lv_obj_set_style_bg_opa(strip, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(strip, height == 9 ? 3 : 0, 0);
+  lv_obj_set_size(strip, width, height);
+  lv_obj_set_pos(strip, x, y);
+  return strip;
 }
 
 void create_screen2() {
   if (screen2) lv_obj_clean(screen2);
   else screen2 = lv_obj_create(NULL);
   create_chrome(screen2, &s2.chrome, ".*...");
-
   lv_obj_t *c = s2.chrome.content;
+  const uint32_t muted = 0xb1c6df, white = 0xf4f8ff;
+  metric_label(c, "Used since refill", &lv_font_montserrat_16, muted, 13);
+  s2.lbl_used = metric_label(c, "-- L", &lv_font_montserrat_48, white, 33);
+  s2.lbl_over_days = metric_label(c, "Over -- days", &lv_font_montserrat_16, muted, 90);
+  metric_strip(c, 16, 117, 208, 1, 0x29405a);
+  metric_label(c, "7-day average", &lv_font_montserrat_14, muted, 129, 16, LV_ALIGN_TOP_LEFT);
+  metric_label(c, "Since refill", &lv_font_montserrat_14, muted, 155, 16, LV_ALIGN_TOP_LEFT);
+  s2.lbl_avg_burn = metric_label(c, "-- L/day", &lv_font_montserrat_16, white, 127, -16, LV_ALIGN_TOP_RIGHT);
+  s2.lbl_refill_avg = metric_label(c, "-- L/day", &lv_font_montserrat_16, white, 153, -16, LV_ALIGN_TOP_RIGHT);
+  metric_strip(c, 16, 181, 208, 1, 0x29405a);
+  metric_label(c, "Est. daily use", &lv_font_montserrat_14, muted, 191);
+  s2.bar_split_hw = metric_strip(c, 16, 215, 208, 9, 0x29405a);
+  s2.bar_split_heat = metric_strip(c, 224, 215, 0, 9, 0xffcf78);
+  s2.lbl_hw_legend = metric_label(c, "Water -- L", &lv_font_montserrat_14, 0x86caff, 233, 16, LV_ALIGN_TOP_LEFT);
+  s2.lbl_heat_legend = metric_label(c, "Heat -- L", &lv_font_montserrat_14, 0xffcf78, 233, -16, LV_ALIGN_TOP_RIGHT);
+}
 
-  s2.lbl_used = lv_label_create(c);
-  lv_label_set_text(s2.lbl_used, "-- L");
-  lv_obj_set_style_text_font(s2.lbl_used, &lv_font_montserrat_48, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_used, lv_color_hex(0xeeeeee), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_used, LV_ALIGN_TOP_MID, 0, 20);
+// Neither installed Montserrat family includes U+00A3. Reserve left padding
+// on the amount itself so the pound sign and digits stay centred together.
+static void draw_pound(lv_event_t *event) {
+  lv_obj_t *label = lv_event_get_target_obj(event);
+  lv_area_t bounds;
+  lv_obj_get_coords(label, &bounds);
+  bool large = label == s3.lbl_avg_monthly;
+  lv_draw_line_dsc_t pen;
+  lv_draw_line_dsc_init(&pen);
+  pen.color = lv_obj_get_style_text_color(label, LV_PART_MAIN);
+  pen.width = large ? 5 : 2;
+  pen.round_start = pen.round_end = 1;
+  // Crown, stem, foot and a separate crossbar in a 28x38 character cell.
+  static const int8_t path[][2] = {{24,7},{20,4},{15,3},{10,4},{7,8},{7,27},{4,34},{25,34},{3,20},{19,20}};
+  lv_layer_t *layer = lv_event_get_layer(event);
+  for (int i = 0; i < 10; ++i) {
+    pen.p2.x = bounds.x1 + (large ? path[i][0] : path[i][0] / 2);
+    pen.p2.y = bounds.y1 + (large ? 7 + path[i][1] : 1 + path[i][1] / 2);
+    if (i && i != 8) lv_draw_line(layer, &pen);
+    pen.p1 = pen.p2;
+  }
+}
 
-  lv_obj_t *sub = lv_label_create(c);
-  lv_label_set_text(sub, "USED SINCE REFILL");
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(sub, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_set_style_text_letter_space(sub, 3, LV_PART_MAIN);
-  lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 80);
-
-  s2.lbl_over_days = lv_label_create(c);
-  lv_label_set_text(s2.lbl_over_days, "over -- days");
-  lv_obj_set_style_text_font(s2.lbl_over_days, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_over_days, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_over_days, LV_ALIGN_TOP_MID, 0, 105);
-
-  // Divider
-  lv_obj_t *div = lv_obj_create(c);
-  lv_obj_set_size(div, 80, 1);
-  lv_obj_set_style_bg_color(div, lv_color_hex(0x444b58), LV_PART_MAIN);
-  lv_obj_set_style_border_width(div, 0, LV_PART_MAIN);
-  lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 135);
-
-  // Split bar — two adjacent rectangles, total width = SCREEN_WIDTH - 40 = 200px
-  s2.bar_split_hw = lv_obj_create(c);
-  lv_obj_set_size(s2.bar_split_hw, 100, 14);
-  lv_obj_set_style_bg_color(s2.bar_split_hw, lv_color_hex(0x4a90e2), LV_PART_MAIN);
-  lv_obj_set_style_border_width(s2.bar_split_hw, 0, LV_PART_MAIN);
-  lv_obj_set_style_radius(s2.bar_split_hw, 0, LV_PART_MAIN);
-  lv_obj_align(s2.bar_split_hw, LV_ALIGN_TOP_LEFT, 20, 155);
-  lv_obj_add_flag(s2.bar_split_hw, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-  s2.bar_split_heat = lv_obj_create(c);
-  lv_obj_set_size(s2.bar_split_heat, 100, 14);
-  lv_obj_set_style_bg_color(s2.bar_split_heat, lv_color_hex(0xe28b3a), LV_PART_MAIN);
-  lv_obj_set_style_border_width(s2.bar_split_heat, 0, LV_PART_MAIN);
-  lv_obj_set_style_radius(s2.bar_split_heat, 0, LV_PART_MAIN);
-  lv_obj_align(s2.bar_split_heat, LV_ALIGN_TOP_LEFT, 120, 155);
-  lv_obj_add_flag(s2.bar_split_heat, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-  // Legend
-  s2.lbl_hw_legend = lv_label_create(c);
-  lv_label_set_text(s2.lbl_hw_legend, "* -- L hot water");
-  lv_obj_set_style_text_font(s2.lbl_hw_legend, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_hw_legend, lv_color_hex(0x4a90e2), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_hw_legend, LV_ALIGN_TOP_LEFT, 20, 175);
-
-  s2.lbl_heat_legend = lv_label_create(c);
-  lv_label_set_text(s2.lbl_heat_legend, "* -- L heating");
-  lv_obj_set_style_text_font(s2.lbl_heat_legend, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_heat_legend, lv_color_hex(0xe28b3a), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_heat_legend, LV_ALIGN_TOP_LEFT, 20, 192);
-
-  s2.lbl_avg_burn = lv_label_create(c);
-  lv_label_set_text(s2.lbl_avg_burn, "-- L/day avg burn");
-  lv_obj_set_style_text_font(s2.lbl_avg_burn, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_avg_burn, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_avg_burn, LV_ALIGN_TOP_MID, 0, 218);
-
-  s2.lbl_refill_note = lv_label_create(c);
-  lv_label_set_text(s2.lbl_refill_note, LV_SYMBOL_UP " refill detected today");
-  lv_obj_set_style_text_font(s2.lbl_refill_note, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s2.lbl_refill_note, lv_color_hex(0x4ade80), LV_PART_MAIN);
-  lv_obj_align(s2.lbl_refill_note, LV_ALIGN_TOP_MID, 0, 240);
-  lv_obj_add_flag(s2.lbl_refill_note, LV_OBJ_FLAG_HIDDEN);
+static lv_obj_t *amount_label(lv_obj_t *c, int x, int y, bool large) {
+  lv_obj_t *label = metric_label(c, "--", large ? &lv_font_montserrat_48 : &lv_font_montserrat_20,
+                                 large ? 0xffcf78 : 0xf4f8ff, y, x);
+  lv_obj_set_style_pad_left(label, large ? 30 : 15, 0);
+  lv_obj_add_event_cb(label, draw_pound, LV_EVENT_DRAW_MAIN, nullptr);
+  return label;
 }
 
 void create_screen3() {
   if (screen3) lv_obj_clean(screen3);
   else screen3 = lv_obj_create(NULL);
   create_chrome(screen3, &s3.chrome, "..*..");
-
   lv_obj_t *c = s3.chrome.content;
-
-  s3.lbl_avg_monthly = lv_label_create(c);
-  lv_label_set_text(s3.lbl_avg_monthly, "--");
-  lv_obj_set_style_text_font(s3.lbl_avg_monthly, &lv_font_montserrat_48, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_avg_monthly, lv_color_hex(0xfcd34d), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_avg_monthly, LV_ALIGN_TOP_MID, 0, 20);
-
-  lv_obj_t *sub = lv_label_create(c);
-  lv_label_set_text(sub, "AVG MONTHLY (GBP)");
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(sub, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_set_style_text_letter_space(sub, 3, LV_PART_MAIN);
-  lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 80);
-
-  s3.lbl_avg_weekly = lv_label_create(c);
-  lv_label_set_text(s3.lbl_avg_weekly, "-- /wk");
-  lv_obj_set_style_text_font(s3.lbl_avg_weekly, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_avg_weekly, lv_color_hex(0xfcd34d), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_avg_weekly, LV_ALIGN_TOP_LEFT, 30, 110);
-
-  s3.lbl_avg_annual = lv_label_create(c);
-  lv_label_set_text(s3.lbl_avg_annual, "-- /yr");
-  lv_obj_set_style_text_font(s3.lbl_avg_annual, &lv_font_montserrat_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_avg_annual, lv_color_hex(0xfcd34d), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_avg_annual, LV_ALIGN_TOP_RIGHT, -30, 110);
-
-  // Divider
-  lv_obj_t *div = lv_obj_create(c);
-  lv_obj_set_size(div, 80, 1);
-  lv_obj_set_style_bg_color(div, lv_color_hex(0x444b58), LV_PART_MAIN);
-  lv_obj_set_style_border_width(div, 0, LV_PART_MAIN);
-  lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 145);
-
-  // To-fill cell (container so we can toggle bg/border)
-  s3.cell_to_fill = lv_obj_create(c);
-  lv_obj_set_size(s3.cell_to_fill, 100, 60);
-  lv_obj_align(s3.cell_to_fill, LV_ALIGN_TOP_LEFT, 20, 165);
-  lv_obj_set_style_bg_opa(s3.cell_to_fill, LV_OPA_TRANSP, LV_PART_MAIN);
-  lv_obj_set_style_border_width(s3.cell_to_fill, 1, LV_PART_MAIN);
-  lv_obj_set_style_border_color(s3.cell_to_fill, lv_color_hex(0x444b58), LV_PART_MAIN);
-  lv_obj_set_style_radius(s3.cell_to_fill, 6, LV_PART_MAIN);
-  lv_obj_set_style_pad_all(s3.cell_to_fill, 4, LV_PART_MAIN);
-  lv_obj_clear_flag(s3.cell_to_fill, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(s3.cell_to_fill, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-  lv_obj_add_flag(s3.cell_to_fill, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-  s3.lbl_cost_to_fill = lv_label_create(s3.cell_to_fill);
-  lv_label_set_text(s3.lbl_cost_to_fill, "--");
-  lv_obj_set_style_text_font(s3.lbl_cost_to_fill, &lv_font_montserrat_28, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_cost_to_fill, lv_color_hex(0xfcd34d), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_cost_to_fill, LV_ALIGN_TOP_MID, 0, 0);
-
-  s3.lbl_to_fill_label = lv_label_create(s3.cell_to_fill);
-  lv_label_set_text(s3.lbl_to_fill_label, "to fill");
-  lv_obj_set_style_text_font(s3.lbl_to_fill_label, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_to_fill_label, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_to_fill_label, LV_ALIGN_BOTTOM_MID, 0, 0);
-
-  s3.pip = lv_obj_create(s3.cell_to_fill);
-  lv_obj_set_size(s3.pip, 12, 12);
-  lv_obj_set_style_radius(s3.pip, 6, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s3.pip, lv_color_hex(0x4ade80), LV_PART_MAIN);
-  lv_obj_set_style_border_width(s3.pip, 2, LV_PART_MAIN);
-  lv_obj_set_style_border_color(s3.pip, lv_color_hex(0x181c24), LV_PART_MAIN);
-  lv_obj_align(s3.pip, LV_ALIGN_TOP_RIGHT, 4, -4);
-  lv_obj_add_flag(s3.pip, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(s3.pip, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-  s3.lbl_ppl = lv_label_create(c);
-  lv_label_set_text(s3.lbl_ppl, "--");
-  lv_obj_set_style_text_font(s3.lbl_ppl, &lv_font_montserrat_28, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s3.lbl_ppl, lv_color_hex(0xeeeeee), LV_PART_MAIN);
-  lv_obj_align(s3.lbl_ppl, LV_ALIGN_TOP_RIGHT, -15, 169);
-
-  lv_obj_t *ppl_label = lv_label_create(c);
-  lv_label_set_text(ppl_label, "current p/L");
-  lv_obj_set_style_text_font(ppl_label, &lv_font_montserrat_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(ppl_label, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_align(ppl_label, LV_ALIGN_TOP_RIGHT, -15, 207);
+  metric_label(c, "Monthly average", &lv_font_montserrat_16, 0xb1c6df, 16);
+  s3.lbl_avg_monthly = amount_label(c, 0, 44, true);
+  s3.lbl_avg_weekly = amount_label(c, -56, 110, false);
+  s3.lbl_avg_annual = amount_label(c, 56, 110, false);
+  metric_label(c, "Per week", &lv_font_montserrat_14, 0xb1c6df, 136, -56);
+  metric_label(c, "Per year", &lv_font_montserrat_14, 0xb1c6df, 136, 56);
+  metric_strip(c, 120, 109, 1, 41, 0x29405a);
+  metric_strip(c, 16, 169, 208, 1, 0x29405a);
+  s3.lbl_ppl = metric_label(c, "-- p/L", &lv_font_montserrat_28, 0xf4f8ff, 187);
+  metric_label(c, "National index", &lv_font_montserrat_16, 0xb1c6df, 223);
 }
 
 void create_screen4() {
@@ -1294,64 +1250,50 @@ void create_screen4() {
 
   lv_obj_t *c = s4.chrome.content;
 
-  // Hero weather icon (20x20 native, scaled 3x = 60 visible).
-  s4.icon_hero = lv_img_create(c);
-  lv_img_set_src(s4.icon_hero, &icon_cloudy);
-  lv_img_set_zoom(s4.icon_hero, 768);  // 3x in LVGL units (256 = 1x)
-  lv_obj_align(s4.icon_hero, LV_ALIGN_TOP_MID, 0, 25);
-  lv_obj_add_flag(s4.icon_hero, LV_OBJ_FLAG_EVENT_BUBBLE);
+  auto label = [c](int x, int y, lv_align_t align, uint32_t color) {
+    lv_obj_t *obj = lv_label_create(c);
+    lv_label_set_text(obj, "");
+    lv_obj_set_style_text_font(obj, &lv_font_montserrat_latin_16, LV_PART_MAIN);
+    lv_obj_set_style_text_color(obj, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_align(obj, align, x, y);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
+    return obj;
+  };
 
-  // Big current temperature (using Latin font for ° support).
-  s4.lbl_temp = lv_label_create(c);
-  lv_label_set_text(s4.lbl_temp, "--°");
-  lv_obj_set_style_text_font(s4.lbl_temp, &lv_font_montserrat_latin_42, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s4.lbl_temp, lv_color_hex(0xeeeeee), LV_PART_MAIN);
-  lv_obj_align(s4.lbl_temp, LV_ALIGN_TOP_MID, 0, 95);
-
-  // Feels-like + condition descriptor.
-  s4.lbl_descriptor = lv_label_create(c);
-  lv_label_set_text(s4.lbl_descriptor, "");
-  lv_obj_set_style_text_font(s4.lbl_descriptor, &lv_font_montserrat_latin_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s4.lbl_descriptor, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
-  lv_obj_align(s4.lbl_descriptor, LV_ALIGN_TOP_MID, 0, 142);
-
-  // Location name.
-  s4.lbl_location = lv_label_create(c);
-  lv_label_set_text(s4.lbl_location, "(not configured)");
-  lv_obj_set_style_text_font(s4.lbl_location, &lv_font_montserrat_latin_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(s4.lbl_location, lv_color_hex(0x888888), LV_PART_MAIN);
-  lv_obj_set_width(s4.lbl_location, SCREEN_WIDTH - 20);
+  s4.lbl_location = label(0, 11, LV_ALIGN_TOP_MID, 0xb1c6df);
+  lv_obj_set_size(s4.lbl_location, SCREEN_WIDTH - 24, 20);
   lv_label_set_long_mode(s4.lbl_location, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_align(s4.lbl_location, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-  lv_obj_align(s4.lbl_location, LV_ALIGN_TOP_MID, 0, 160);
 
-  // Divider.
+  // Zoom is centred on the native 20px icon. Keep space for negative temperatures.
+  s4.icon_hero = lv_img_create(c);
+  lv_img_set_src(s4.icon_hero, &icon_cloudy);
+  lv_img_set_zoom(s4.icon_hero, 768);
+  lv_obj_align(s4.icon_hero, LV_ALIGN_TOP_LEFT, 56, 54);
+  lv_obj_add_flag(s4.icon_hero, LV_OBJ_FLAG_EVENT_BUBBLE);
+  s4.lbl_temp = label(39, 41, LV_ALIGN_TOP_MID, 0xf4f8ff);
+  lv_obj_set_style_text_font(s4.lbl_temp, &lv_font_montserrat_latin_42, LV_PART_MAIN);
+
+  s4.lbl_descriptor = label(0, 104, LV_ALIGN_TOP_MID, 0xf4f8ff);
+  lv_obj_set_style_text_align(s4.lbl_descriptor, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+  lv_obj_set_style_text_line_space(s4.lbl_descriptor, 0, LV_PART_MAIN);
+
   lv_obj_t *div = lv_obj_create(c);
-  lv_obj_set_size(div, 80, 1);
-  lv_obj_set_style_bg_color(div, lv_color_hex(0x444b58), LV_PART_MAIN);
+  lv_obj_set_size(div, SCREEN_WIDTH - 32, 1);
+  lv_obj_set_style_bg_color(div, lv_color_hex(0x29405a), LV_PART_MAIN);
   lv_obj_set_style_border_width(div, 0, LV_PART_MAIN);
-  lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 182);
+  lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 136);
 
-  // 3-day forecast rows: icon | day name | high/low.
   for (int i = 0; i < 3; i++) {
-    int y = 192 + i * 22;
-
+    // Scale spacing with the available height when the leak banner appears.
+    int y = LV_PCT(62 + i * 13);
     s4.daily_icon[i] = lv_img_create(c);
     lv_img_set_src(s4.daily_icon[i], &icon_cloudy);
-    lv_obj_align(s4.daily_icon[i], LV_ALIGN_TOP_LEFT, 30, y);
+    lv_obj_align(s4.daily_icon[i], LV_ALIGN_TOP_LEFT, 20, y);
     lv_obj_add_flag(s4.daily_icon[i], LV_OBJ_FLAG_EVENT_BUBBLE);
-
-    s4.daily_day[i] = lv_label_create(c);
-    lv_label_set_text(s4.daily_day[i], "---");
-    lv_obj_set_style_text_font(s4.daily_day[i], &lv_font_montserrat_latin_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s4.daily_day[i], lv_color_hex(0xeeeeee), LV_PART_MAIN);
-    lv_obj_align(s4.daily_day[i], LV_ALIGN_TOP_LEFT, 65, y + 3);
-
-    s4.daily_range[i] = lv_label_create(c);
-    lv_label_set_text(s4.daily_range[i], "--/--");
-    lv_obj_set_style_text_font(s4.daily_range[i], &lv_font_montserrat_latin_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s4.daily_range[i], lv_color_hex(0xeeeeee), LV_PART_MAIN);
-    lv_obj_align(s4.daily_range[i], LV_ALIGN_TOP_RIGHT, -30, y + 3);
+    s4.daily_day[i] = label(57, y, LV_ALIGN_TOP_LEFT, 0xf4f8ff);
+    s4.daily_high[i] = label(-73, y, LV_ALIGN_TOP_RIGHT, 0xf4f8ff);
+    s4.daily_low[i] = label(-21, y, LV_ALIGN_TOP_RIGHT, 0x86caff);
   }
 }
 
@@ -1368,7 +1310,7 @@ static bool format_date(const String &iso, char *out, size_t cap) {
 }
 
 static uint32_t pct_color(float pct) {
-  if (pct >= 50.0f) return 0x4ade80; // green
+  if (pct >= 50.0f) return 0x66efb4; // green
   if (pct >= 25.0f) return 0xffb74d; // amber
   return 0xff5555;                   // red
 }
@@ -1385,60 +1327,94 @@ static lv_obj_t *buy_label(int y, const lv_font_t *font, uint32_t color) {
 void create_screen5() {
   screen5 = lv_obj_create(NULL);
   create_chrome(screen5, &buying_chrome, "....*");
-  lv_obj_t *title = buy_label(21, &lv_font_montserrat_14, 0xaaaaaa);
-  lv_obj_set_style_text_letter_space(title, 3, LV_PART_MAIN);
-  lv_label_set_text(title, "BUYING ADVICE");
-  buy_action = buy_label(54, &lv_font_montserrat_28, 0xeeeeee);
+  lv_label_set_text(buy_label(14, &lv_font_montserrat_16, 0xb1c6df), "Buying advice");
+  buy_action = buy_label(47, &lv_font_montserrat_28, 0x66efb4);
+  lv_obj_set_style_text_align(buy_action, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(buy_action, "Waiting");
-  buy_detail = buy_label(104, &lv_font_montserrat_20, 0xeeeeee);
-  buy_room = buy_label(154, &lv_font_montserrat_16, 0xaaaaaa);
-  buy_date = buy_label(187, &lv_font_montserrat_16, 0xaaaaaa);
+  buy_detail = buy_label(124, &lv_font_montserrat_20, 0xf4f8ff);
+  auto block = [](int y, int width, int height, uint32_t color) {
+    lv_obj_t *obj = lv_obj_create(buying_chrome.content);
+    lv_obj_remove_style_all(obj);
+    lv_obj_remove_flag(obj, lv_obj_flag_t(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_size(obj, width, height);
+    lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    return obj;
+  };
+  block(168, 208, 1, 0x29405a);
+  buy_key = buy_label(185, &lv_font_montserrat_14, 0xb1c6df);
+  lv_obj_align(buy_key, LV_ALIGN_TOP_LEFT, 16, 185);
+  buy_room = buy_label(184, &lv_font_montserrat_16, 0xf4f8ff);
+  lv_obj_align(buy_room, LV_ALIGN_TOP_RIGHT, -16, 184);
+  buy_badge = block(216, 206, 33, 0x142e46);
+  lv_obj_set_style_radius(buy_badge, 7, 0);
+  buy_pause = buy_label(224, &lv_font_montserrat_16, 0x86caff);
+  lv_obj_align(buy_pause, LV_ALIGN_TOP_LEFT, 34, 224);
+  buy_date = buy_label(224, &lv_font_montserrat_14, 0x86caff);
 }
 
 static void update_screen5() {
   if (!screen5) return;
   char detail[40] = {}, room[40] = {}, date[40] = {}, order[16];
   time_t now = time(nullptr);
-  const char *action = "Waiting";
-  uint32_t color = 0xffb74d;
+  const char *action = "Waiting", *key = "";
+  uint32_t color = 0x86caff;
+  bool paused = false;
   if (!recent(level_stamp, now, SENSOR_TIMEOUT)) {
+    action = "Check sensor";
+    color = 0xffb74d;
     snprintf(detail, sizeof(detail), "%s", age_seconds(level_stamp, now) < 0 ?
              "Sensor or clock" : "Sensor delayed");
+    snprintf(date, sizeof(date), "Advice paused");
   } else if (!advice_current(now)) {
     snprintf(detail, sizeof(detail), "Advice update due");
   } else {
     const String &state = buying.state;
     action = buy_title(state.c_str());
-    if (state == "buy_now") color = 0x4ade80;
-    else if (state == "overdue") color = 0xff5555;
-    else if (state == "wait" || state == "no_room") color = 0x88a0c0;
     if (state == "no_room") {
-      if (buying.minimum > 0) snprintf(detail, sizeof(detail), "%.0f L minimum", buying.minimum);
-    } else if (buying.price > 0 && recent(buying.quoted, now)) {
-      snprintf(detail, sizeof(detail), "%.2f p/L all in", buying.price);
-    } else {
-      snprintf(detail, sizeof(detail), "No current quote");
+      color = 0x66efb4;
+      paused = true;
+      snprintf(detail, sizeof(detail), "Tank %.0f%% full", oilTankData.percentage_remaining);
+      if (buying.minimum > 0) {
+        key = "Min. delivery";
+        snprintf(room, sizeof(room), "%.0f L", buying.minimum);
+      }
+      snprintf(date, sizeof(date), "Quotes paused");
+    } else if (state != "unknown") {
+      if (state == "buy_now") color = 0x66efb4;
+      else if (state == "overdue") color = 0xff5555;
+      else if (state == "deadline") color = 0xffcf78;
+      if (buying.price > 0 && recent(buying.quoted, now))
+        snprintf(detail, sizeof(detail), "%.2f p/L all in", buying.price);
+      else snprintf(detail, sizeof(detail), "No current quote");
+      key = "Safe space";
+      snprintf(room, sizeof(room), "%d L", buying.room > 0 ? (int)buying.room : 0);
+      if (format_date(buying.order_by, order, sizeof(order)))
+        snprintf(date, sizeof(date), "Order by %s", order);
     }
-    if (buying.minimum > 0 && state != "unknown")
-      snprintf(room, sizeof(room), "Safe space: %d L", buying.room > 0 ? (int)buying.room : 0);
-    if (format_date(buying.order_by, order, sizeof(order)))
-      snprintf(date, sizeof(date), "Order by %s", order);
   }
+  lv_obj_align(buy_action, LV_ALIGN_TOP_MID, 0, paused ? 47 : 67);
   lv_label_set_text(buy_action, action);
-  lv_obj_set_style_text_color(buy_action, lv_color_hex(color), LV_PART_MAIN);
+  lv_obj_set_style_text_color(buy_action, lv_color_hex(color), 0);
   lv_label_set_text(buy_detail, detail);
+  lv_label_set_text(buy_key, key);
   lv_label_set_text(buy_room, room);
+  if (*date) lv_obj_clear_flag(buy_badge, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(buy_badge, LV_OBJ_FLAG_HIDDEN);
+  lv_label_set_text(buy_pause, paused ? LV_SYMBOL_PAUSE : "");
   lv_label_set_text(buy_date, date);
 }
 
 static void update_screen1() {
   if (!screen1) return;
   char buf[40];
+  lv_obj_invalidate(s1.gauge);
   if (!level_stamp) {
     lv_label_set_text(s1.lbl_pct, "--%");
     lv_label_set_text(s1.lbl_litres, "-- L");
     lv_label_set_text(s1.lbl_forecast, "Waiting for sensor");
-    lv_bar_set_value(s1.bar_fill, 0, LV_ANIM_OFF);
+    lv_label_set_text(s1.lbl_target, "Oil level");
     return;
   }
   // Hero %
@@ -1451,112 +1427,82 @@ static void update_screen1() {
   if (litres >= 1000) snprintf(buf, sizeof(buf), "%ld,%03ld L", litres/1000, litres%1000);
   else                snprintf(buf, sizeof(buf), "%ld L", litres);
   lv_label_set_text(s1.lbl_litres, buf);
-  // Bar
-  int v = (int)oilTankData.percentage_remaining;
-  if (v < 0) v = 0; if (v > 100) v = 100;
-  lv_bar_set_value(s1.bar_fill, v, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(s1.bar_fill, lv_color_hex(col), LV_PART_INDICATOR);
-  char date_buf[16];
   time_t now = time(nullptr);
   time_t target = local_stamp(oilTankAnalysis.estimated_empty_date.c_str());
   const String &basis = oilTankAnalysis.forecast_basis;
+  char heading[48] = "Reserve date";
   if (!recent(level_stamp, now, SENSOR_TIMEOUT)) {
+    snprintf(heading, sizeof(heading), "Last known level");
     snprintf(buf, sizeof(buf), "%s", age_seconds(level_stamp, now) < 0 ?
-             "Check sensor or clock" : "Sensor delayed");
+             "Check clock" : "Sensor delayed");
   } else if (!recent(oilTankAnalysis.analysed, now, 8 * 86400L) ||
              oilTankAnalysis.analysed < last_refill_stamp) {
-    // Analysis runs weekly by default.
-    snprintf(buf, sizeof(buf), "Waiting for forecast");
-  } else if (target && format_date(oilTankAnalysis.estimated_empty_date, date_buf, sizeof(date_buf))) {
+    snprintf(buf, sizeof(buf), "Awaiting forecast");
+  } else if (target && format_date(oilTankAnalysis.estimated_empty_date, buf, sizeof(buf))) {
     const char *label = basis == "reserve" ? "Reserve" : basis == "empty" ? "Empty" : "Forecast";
     int days = days_until(target, now);
-    if (days > 0) snprintf(buf, sizeof(buf), "%s %s\n%d day%s", label, date_buf, days, days == 1 ? "" : "s");
-    else snprintf(buf, sizeof(buf), "%s %s", label, date_buf);
+    if (days > 0) snprintf(heading, sizeof(heading), "%s in %d day%s", label, days, days == 1 ? "" : "s");
+    else snprintf(heading, sizeof(heading), "%s date", label);
+  } else if (oilTankAnalysis.beyond_year) {
+    snprintf(heading, sizeof(heading), "Time to reserve");
+    snprintf(buf, sizeof(buf), "Over 1 year");
   } else {
-    snprintf(buf, sizeof(buf), "%s", basis == "reserve" ?
-             "Reserve beyond\nforecast range" : "Forecast unavailable");
+    snprintf(buf, sizeof(buf), "Awaiting forecast");
   }
+  lv_label_set_text(s1.lbl_target, heading);
   lv_label_set_text(s1.lbl_forecast, buf);
 }
 
 static void update_screen2() {
   if (!screen2) return;
   char buf[40];
-  long used = (long)(oilTankAnalysis.total_consumption_since_refill + 0.5f);
-  if (used >= 1000) snprintf(buf, sizeof(buf), "%ld,%03ld L", used/1000, used%1000);
-  else              snprintf(buf, sizeof(buf), "%ld L", used);
-  lv_label_set_text(s2.lbl_used, buf);
-
-  snprintf(buf, sizeof(buf), "over %d days", oilTankAnalysis.days_since_refill);
-  lv_label_set_text(s2.lbl_over_days, buf);
-
-  // Split bar — proportional widths sum to (SCREEN_WIDTH - 40) px = 200px.
-  float hw   = oilTankAnalysis.estimated_daily_hot_water_consumption_l;
-  float heat = oilTankAnalysis.estimated_daily_heating_consumption_l;
-  float total = hw + heat;
-  const int total_px = SCREEN_WIDTH - 40;
-  if (total <= 0.01f) {
-    // Both effectively zero — show a single muted bar
-    lv_obj_set_size(s2.bar_split_hw, total_px, 14);
-    lv_obj_set_style_bg_color(s2.bar_split_hw, lv_color_hex(0x444b58), LV_PART_MAIN);
-    lv_obj_set_size(s2.bar_split_heat, 0, 14);
-  } else {
-    int hw_px   = (int)(total_px * (hw / total) + 0.5f);
-    int heat_px = total_px - hw_px;
-    lv_obj_set_size(s2.bar_split_hw, hw_px, 14);
-    lv_obj_set_style_bg_color(s2.bar_split_hw, lv_color_hex(0x4a90e2), LV_PART_MAIN);
-    lv_obj_set_size(s2.bar_split_heat, heat_px, 14);
-    lv_obj_align(s2.bar_split_heat, LV_ALIGN_TOP_LEFT, 20 + hw_px, 155);
+  const auto &a = oilTankAnalysis;
+  const int days = a.days_since_refill;
+  const bool have_total = a.total_consumption_since_refill >= 0 && days >= 0;
+  if (have_total) {
+    long used = (long)(a.total_consumption_since_refill + 0.5f);
+    if (used >= 1000) snprintf(buf, sizeof(buf), "%ld,%03ld L", used/1000, used%1000);
+    else snprintf(buf, sizeof(buf), "%ld L", used);
   }
-
-  snprintf(buf, sizeof(buf), "* %.1f L hot water", hw);
-  lv_label_set_text(s2.lbl_hw_legend, buf);
-  snprintf(buf, sizeof(buf), "* %.1f L heating", heat);
-  lv_label_set_text(s2.lbl_heat_legend, buf);
-
-  snprintf(buf, sizeof(buf), "%.1f L/day avg burn", oilTankAnalysis.avg_daily_consumption_l);
-  lv_label_set_text(s2.lbl_avg_burn, buf);
-
+  lv_label_set_text(s2.lbl_used, have_total ? buf : "-- L");
   bool refill = oilTankData.refill_detected == "y";
-  if (refill) lv_obj_clear_flag(s2.lbl_refill_note, LV_OBJ_FLAG_HIDDEN);
-  else        lv_obj_add_flag(s2.lbl_refill_note,   LV_OBJ_FLAG_HIDDEN);
+  snprintf(buf, sizeof(buf), "Over %d day%s", days, days == 1 ? "" : "s");
+  lv_label_set_text(s2.lbl_over_days, refill ? "Refill detected" : have_total ? buf : "Over -- days");
+  lv_obj_set_style_text_color(s2.lbl_over_days, lv_color_hex(refill ? 0x66efb4 : 0xb1c6df), 0);
+
+  if (have_total && days > 0)
+    snprintf(buf, sizeof(buf), "%.1f L/day", a.total_consumption_since_refill / days);
+  lv_label_set_text(s2.lbl_refill_avg, have_total && days > 0 ? buf : "-- L/day");
+  snprintf(buf, sizeof(buf), "%.1f L/day", a.avg_daily_consumption_l);
+  lv_label_set_text(s2.lbl_avg_burn, a.avg_daily_consumption_l >= 0 ? buf : "-- L/day");
+
+  float hw = a.estimated_daily_hot_water_consumption_l;
+  float heat = a.estimated_daily_heating_consumption_l;
+  bool split = hw >= 0 && heat >= 0 && hw + heat > 0;
+  int gap = split && hw > 0 && heat > 0 ? 3 : 0;
+  int width = SCREEN_WIDTH - 32 - gap;
+  int water = split ? (int)(width * hw / (hw + heat) + 0.5f) : width;
+  lv_obj_set_width(s2.bar_split_hw, water);
+  lv_obj_set_style_bg_color(s2.bar_split_hw, lv_color_hex(split ? 0x86caff : 0x29405a), 0);
+  lv_obj_set_width(s2.bar_split_heat, width - water);
+  lv_obj_set_x(s2.bar_split_heat, 16 + water + gap);
+  snprintf(buf, sizeof(buf), "Water %.1f L", hw);
+  lv_label_set_text(s2.lbl_hw_legend, hw >= 0 ? buf : "Water -- L");
+  snprintf(buf, sizeof(buf), "Heat %.1f L", heat);
+  lv_label_set_text(s2.lbl_heat_legend, heat >= 0 ? buf : "Heat -- L");
 }
 
 static void update_screen3() {
   if (!screen3) return;
   char buf[24];
   snprintf(buf, sizeof(buf), "%.0f", oilTankCost.avg_monthly_cost);
-  lv_label_set_text(s3.lbl_avg_monthly, buf);
-  snprintf(buf, sizeof(buf), "%.0f /wk", oilTankCost.avg_weekly_cost);
-  lv_label_set_text(s3.lbl_avg_weekly, buf);
-  snprintf(buf, sizeof(buf), "%.0f /yr", oilTankCost.avg_annual_cost);
-  lv_label_set_text(s3.lbl_avg_annual, buf);
-
-  snprintf(buf, sizeof(buf), "%.0f", oilTankData.cost_to_fill);
-  lv_label_set_text(s3.lbl_cost_to_fill, buf);
-
-  snprintf(buf, sizeof(buf), "%.1f", oilTankData.current_ppl);
-  lv_label_set_text(s3.lbl_ppl, buf);
-
-  // Tank capacity includes the safety margin. Use the planner's safe room.
-  bool order_ready = advice_current(time(nullptr)) && buying.minimum > 0 &&
-      buying.room >= buying.minimum && buying.state != "no_room";
-  if (order_ready) {
-    lv_obj_set_style_bg_opa(s3.cell_to_fill, LV_OPA_30, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s3.cell_to_fill, lv_color_hex(0x1e3d2a), LV_PART_MAIN);
-    lv_obj_set_style_border_color(s3.cell_to_fill, lv_color_hex(0x4ade80), LV_PART_MAIN);
-    lv_obj_set_style_text_color(s3.lbl_cost_to_fill, lv_color_hex(0x4ade80), LV_PART_MAIN);
-    lv_obj_set_style_text_color(s3.lbl_to_fill_label, lv_color_hex(0x4ade80), LV_PART_MAIN);
-    lv_label_set_text(s3.lbl_to_fill_label, "order ready");
-    lv_obj_clear_flag(s3.pip, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_set_style_bg_opa(s3.cell_to_fill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(s3.cell_to_fill, lv_color_hex(0x444b58), LV_PART_MAIN);
-    lv_obj_set_style_text_color(s3.lbl_cost_to_fill, lv_color_hex(0xfcd34d), LV_PART_MAIN);
-    lv_obj_set_style_text_color(s3.lbl_to_fill_label, lv_color_hex(0x888888), LV_PART_MAIN);
-    lv_label_set_text(s3.lbl_to_fill_label, "to fill");
-    lv_obj_add_flag(s3.pip, LV_OBJ_FLAG_HIDDEN);
-  }
+  lv_label_set_text(s3.lbl_avg_monthly, oilTankCost.avg_monthly_cost >= 0 ? buf : "--");
+  snprintf(buf, sizeof(buf), "%.0f", oilTankCost.avg_weekly_cost);
+  lv_label_set_text(s3.lbl_avg_weekly, oilTankCost.avg_weekly_cost >= 0 ? buf : "--");
+  snprintf(buf, sizeof(buf), "%.0f", oilTankCost.avg_annual_cost);
+  lv_label_set_text(s3.lbl_avg_annual, oilTankCost.avg_annual_cost >= 0 ? buf : "--");
+  snprintf(buf, sizeof(buf), "%.1fp/L", oilTankData.current_ppl);
+  lv_label_set_text(s3.lbl_ppl, oilTankData.current_ppl > 0 ? buf : "-- p/L");
 }
 
 static void update_screen4() {
@@ -1566,46 +1512,37 @@ static void update_screen4() {
   bool configured = strlen(weather_location) > 0;
   bool data_valid = weatherData.valid;
 
-  // -- "Not configured" state --
-  if (!configured) {
+  // Keep the saved geocoder label intact for settings. Hide the country on the LCD.
+  String place(weather_location);
+  if (place.endsWith(", GB")) place.remove(place.length() - 4);
+  lv_label_set_text(s4.lbl_location, configured ? place.c_str() : "Weather");
+  if (!configured || !data_valid) {
     lv_obj_add_flag(s4.icon_hero, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(s4.lbl_temp, "--");
-    lv_label_set_text(s4.lbl_descriptor, "Weather not configured");
-    lv_label_set_text(s4.lbl_location, "Set location in web settings");
+    lv_label_set_text(s4.lbl_temp, "");
+    lv_label_set_text(s4.lbl_descriptor, configured ? "Fetching forecast..." :
+                      "Set a location in\nweb settings");
     for (int i = 0; i < 3; i++) {
       lv_obj_add_flag(s4.daily_icon[i], LV_OBJ_FLAG_HIDDEN);
       lv_label_set_text(s4.daily_day[i], "");
-      lv_label_set_text(s4.daily_range[i], "");
+      lv_label_set_text(s4.daily_high[i], "");
+      lv_label_set_text(s4.daily_low[i], "");
     }
     return;
   }
 
-  // -- "Fetching" state (location set, but no data yet) --
-  if (!data_valid) {
-    lv_obj_add_flag(s4.icon_hero, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(s4.lbl_temp, "--");
-    lv_label_set_text(s4.lbl_descriptor, "Fetching forecast...");
-    lv_label_set_text(s4.lbl_location, weather_location);
-    for (int i = 0; i < 3; i++) {
-      lv_obj_add_flag(s4.daily_icon[i], LV_OBJ_FLAG_HIDDEN);
-      lv_label_set_text(s4.daily_day[i], "");
-      lv_label_set_text(s4.daily_range[i], "");
-    }
-    return;
-  }
-
-  // -- Active state --
   lv_obj_clear_flag(s4.icon_hero, LV_OBJ_FLAG_HIDDEN);
   lv_img_set_src(s4.icon_hero, choose_icon(weatherData.code_now, weatherData.is_day));
-
-  snprintf(buf, sizeof(buf), "%.0f\xc2\xb0", weatherData.temp_now);
+  snprintf(buf, sizeof(buf), "%.0f°", weatherData.temp_now);
   lv_label_set_text(s4.lbl_temp, buf);
 
-  snprintf(buf, sizeof(buf), "feels %.0f\xc2\xb0, %s",
-           weatherData.temp_feels, describe_weather(weatherData.code_now));
+  const char *condition = describe_weather(weatherData.code_now);
+  snprintf(buf, sizeof(buf), "%s, feels like %.0f°", condition, weatherData.temp_feels);
+  lv_point_t size;
+  lv_text_get_size(&size, buf, &lv_font_montserrat_latin_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  bool wrap = size.x > SCREEN_WIDTH - 20;
+  if (wrap) snprintf(buf, sizeof(buf), "%s\nFeels like %.0f°", condition, weatherData.temp_feels);
+  lv_obj_set_y(s4.lbl_descriptor, wrap ? 91 : 104);
   lv_label_set_text(s4.lbl_descriptor, buf);
-
-  lv_label_set_text(s4.lbl_location, weather_location);
 
   static const char *DOW[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
   time_t now_t = time(nullptr);
@@ -1623,9 +1560,10 @@ static void update_screen4() {
       lv_label_set_text(s4.daily_day[i], DOW[t.tm_wday]);
     }
 
-    snprintf(buf, sizeof(buf), "%.0f\xc2\xb0 / %.0f\xc2\xb0",
-             weatherData.daily[i].temp_max, weatherData.daily[i].temp_min);
-    lv_label_set_text(s4.daily_range[i], buf);
+    snprintf(buf, sizeof(buf), "%.0f°", weatherData.daily[i].temp_max);
+    lv_label_set_text(s4.daily_high[i], buf);
+    snprintf(buf, sizeof(buf), "%.0f°", weatherData.daily[i].temp_min);
+    lv_label_set_text(s4.daily_low[i], buf);
   }
 }
 
@@ -1633,9 +1571,12 @@ static void apply_leak_to(screen_chrome_t *ch, bool leak) {
   if (leak) {
     lv_obj_clear_flag(ch->ribbon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(ch->content, LV_ALIGN_TOP_MID, 0, 36 + 28);
-    lv_obj_set_size(ch->content, SCREEN_WIDTH, SCREEN_HEIGHT - 36 - 28 - 28);
+    // Give the ribbon the pagination space so no data rows get clipped.
+    lv_obj_add_flag(ch->dots, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(ch->content, SCREEN_WIDTH, SCREEN_HEIGHT - 36 - 28);
   } else {
     lv_obj_add_flag(ch->ribbon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(ch->dots, LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(ch->content, LV_ALIGN_TOP_MID, 0, 36);
     lv_obj_set_size(ch->content, SCREEN_WIDTH, SCREEN_HEIGHT - 36 - 28);
   }
@@ -1749,26 +1690,27 @@ static void parse_level(JsonDocument &doc) {
 }
 
 static void parse_analysis(JsonDocument &doc) {
-  oilTankAnalysis.forecast_basis = doc["forecast_basis"] | "";
+  const char *basis = doc["forecast_basis"] | "";
+  const char *model = doc["heating_estimate_basis"] | "";
+  bool reserve = reserve_forecast(basis, model);
+  oilTankAnalysis.forecast_basis = reserve ? "reserve" : basis;
+  // The backend uses 700 as a sentinel beyond its 365-day projection.
+  oilTankAnalysis.beyond_year = reserve && doc["estimated_empty_date"].isNull()
+      && (doc["estimated_days_remaining"] | 0.0f) == 700.0f;
   oilTankAnalysis.analysed = local_stamp(doc["latest_analysis_date"] | "");
   oilTankAnalysis.estimated_empty_date = doc["estimated_empty_date"] | "";
-  if (!doc["total_consumption_since_refill"].isNull())
-    oilTankAnalysis.total_consumption_since_refill = doc["total_consumption_since_refill"].as<float>();
-  if (!doc["days_since_refill"].isNull())
-    oilTankAnalysis.days_since_refill = doc["days_since_refill"].as<int>();
-  if (!doc["avg_daily_consumption_l"].isNull())
-    oilTankAnalysis.avg_daily_consumption_l = doc["avg_daily_consumption_l"].as<float>();
-  if (!doc["estimated_daily_hot_water_consumption_l"].isNull())
-    oilTankAnalysis.estimated_daily_hot_water_consumption_l = doc["estimated_daily_hot_water_consumption_l"].as<float>();
-  if (!doc["estimated_daily_heating_consumption_l"].isNull())
-    oilTankAnalysis.estimated_daily_heating_consumption_l = doc["estimated_daily_heating_consumption_l"].as<float>();
+  oilTankAnalysis.total_consumption_since_refill = doc["total_consumption_since_refill"] | -1.0f;
+  oilTankAnalysis.days_since_refill = doc["days_since_refill"] | -1;
+  oilTankAnalysis.avg_daily_consumption_l = doc["avg_daily_consumption_l"] | -1.0f;
+  oilTankAnalysis.estimated_daily_hot_water_consumption_l = doc["estimated_daily_hot_water_consumption_l"] | -1.0f;
+  oilTankAnalysis.estimated_daily_heating_consumption_l = doc["estimated_daily_heating_consumption_l"] | -1.0f;
 }
 
 static void parse_cost(JsonDocument &doc) {
   if (!doc["avg_daily_cost"].isNull())   oilTankCost.avg_daily_cost   = doc["avg_daily_cost"].as<float>();
-  if (!doc["avg_weekly_cost"].isNull())  oilTankCost.avg_weekly_cost  = doc["avg_weekly_cost"].as<float>();
-  if (!doc["avg_monthly_cost"].isNull()) oilTankCost.avg_monthly_cost = doc["avg_monthly_cost"].as<float>();
-  if (!doc["avg_annual_cost"].isNull())  oilTankCost.avg_annual_cost  = doc["avg_annual_cost"].as<float>();
+  oilTankCost.avg_weekly_cost = doc["avg_weekly_cost"] | -1.0f;
+  oilTankCost.avg_monthly_cost = doc["avg_monthly_cost"] | -1.0f;
+  oilTankCost.avg_annual_cost = doc["avg_annual_cost"] | -1.0f;
   if (!doc["latest_refill_amount"].isNull()) oilTankCost.latest_refill_amount = doc["latest_refill_amount"].as<float>();
   if (!doc["latest_refill_cost"].isNull())   oilTankCost.latest_refill_cost   = doc["latest_refill_cost"].as<float>();
   if (!doc["latest_refill_ppl"].isNull())    oilTankCost.latest_refill_ppl    = doc["latest_refill_ppl"].as<float>();
@@ -1806,6 +1748,12 @@ void mqtt_callback(char* topic, byte* payload, unsigned int length) {
   }
 
   update_oiltank_ui();
+  if (screen1 && screen5 && (strcmp(topic, "oiltank/analysis") == 0 ||
+                           strcmp(topic, "oiltank/buying") == 0)) {
+    Serial.printf("Display: %s / %s; buying=%s; advice=%s\n",
+                  lv_label_get_text(s1.lbl_target), lv_label_get_text(s1.lbl_forecast),
+                  buying.state.c_str(), lv_label_get_text(buy_date));
+  }
 }
 
 void show_setup_screen() {

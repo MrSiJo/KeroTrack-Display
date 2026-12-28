@@ -30,6 +30,10 @@ KeroTrack publishes a null date and 700 as a sentinel. The display shows
 
 The dots at the bottom mark the active screen. After buying advice the display returns to the tank level.
 
+If no MQTT broker is set, an "MQTT NOT SET UP" screen shows the address of the
+settings page instead of the tank screens. Weather still rotates with it when a
+location is saved. A username is required as well as a broker.
+
 ## Status bar (every screen)
 
 A 36px status bar sits across the top of every screen:
@@ -173,9 +177,9 @@ KeroTrack-Display/
 │   └── User_Setup.h                  # patched TFT pin mapping for CYD
 ├── PubSubClient/
 │   └── src/PubSubClient.h            # patched MQTT buffer size
-├── docs/
-│   └── superpowers/                  # design specs and implementation plans
-└── README.md / CLAUDE.md
+├── tests/
+│   └── monitor.cpp                   # host test for the pure helpers
+└── README.md / CLAUDE.md / AGENTS.md
 ```
 
 ## Architecture notes

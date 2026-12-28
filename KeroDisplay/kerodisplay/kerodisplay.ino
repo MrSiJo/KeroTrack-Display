@@ -23,10 +23,15 @@
 #define SCREEN_HEIGHT 320
 #define DRAW_BUF_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT / 10 * (LV_COLOR_DEPTH / 8))
 #define DEFAULT_CAPTIVE_SSID "KeroTrack"
+// WiFiManager's built in SoftAP address. Only used as a fallback for the WiFi
+// setup screen before the portal has started, when softAPIP() still reads
+// 0.0.0.0. Once the AP is up we display the real address instead.
+#define WM_DEFAULT_PORTAL_IP "192.168.4.1"
 static const uint32_t SCREEN1_HOLD_MS = 60000;
 static const uint32_t SCREEN2_HOLD_MS = 30000;
 static const uint32_t SCREEN3_HOLD_MS = 30000;
 static const uint32_t SCREEN4_HOLD_MS = 30000;
+static const uint32_t SETUP_HOLD_MS   = 20000;
 static const uint32_t SCREEN5_HOLD_MS = 30000;
 static const long SENSOR_TIMEOUT = 90 * 60; // KeroTrack watchdog default
 
@@ -243,6 +248,15 @@ static lv_obj_t *buy_key, *buy_badge, *buy_pause;
 static int current_screen = 1;
 static lv_timer_t *auto_switch_timer = nullptr;
 
+// --- MQTT setup screen (screen 0) ---
+// When no broker is configured there is no tank data to draw, so screens 1..3
+// are never built and this stands in for them. Screen 4 (weather) still works
+// on its own and stays in the rotation. Set once in setup(); recovery is by
+// reboot, which handle_settings_save() already does after saving.
+static lv_obj_t *screen_setup = nullptr;
+static screen_chrome_t setup_chrome;
+static bool needs_mqtt_setup = false;
+
 // Debounce for screen switching
 static unsigned long last_screen_switch = 0;
 const unsigned long screen_switch_debounce = 400; // ms
@@ -273,12 +287,18 @@ void create_screen2();
 void create_screen3();
 void create_screen4();
 void create_screen5();
+void create_mqtt_setup_screen();
 void switch_screen();
 void auto_switch_cb(lv_timer_t *timer);
 void show_boot_screen();
+void show_setup_screen();
 void update_oiltank_ui();
 static void set_pages(lv_obj_t *dots, const char *pattern);
 static void create_chrome(lv_obj_t *parent, screen_chrome_t *out, const char *dots_str);
+static void build_setup_content(lv_obj_t *parent, const char *heading,
+                                const char *line1, const char *value1,
+                                const char *line2, const char *value2);
+static bool weather_configured();
 static void handle_settings_root();
 static void handle_settings_save();
 static void handle_search_location();
@@ -369,9 +389,15 @@ void setup() {
     Serial.println("WiFi not connected, starting WiFiManager portal");
     show_setup_screen();
     WiFiManager wm;
+    // Redraw once the portal AP is actually up: only then does softAPIP()
+    // return the real address rather than 0.0.0.0.
+    wm.setAPCallback([](WiFiManager *) {
+      show_setup_screen();
+      lv_timer_handler();
+    });
     wm.addParameter(&custom_mqtt_broker);
     wm.addParameter(&custom_mqtt_port);
-    
+
     // wm.addParameter(&custom_mqtt_topic);
     wm.addParameter(&custom_mqtt_user);
     wm.addParameter(&custom_mqtt_pass);
@@ -462,17 +488,9 @@ void setup() {
     }
   }
 
-  Serial.println("Creating oil tank UI...");
-  create_screen1();
-  create_screen2();
-  create_screen3();
-  create_screen4();
-  create_screen5();
-  lv_scr_load(screen1);
-  current_screen = 1;
-  // Set up auto-switch timer with screen-1 hold duration; load_screen() updates
-  // the period on every advance so the timer matches the active screen.
-  auto_switch_timer = lv_timer_create(auto_switch_cb, hold_for(1), NULL);
+  // With no broker there is no tank data, so screens 1..3 would only ever show
+  // zeros. Build the setup screen in their place and tell the user where to go.
+  needs_mqtt_setup = !mqtt_is_configured;
 
   // Tap anywhere on any screen advances to next and resets the timer.
   auto tap_cb = [](lv_event_t *e) {
@@ -482,11 +500,36 @@ void setup() {
       last_screen_switch = now;
     }
   };
-  lv_obj_add_event_cb(screen1, tap_cb, LV_EVENT_CLICKED, NULL);
-  lv_obj_add_event_cb(screen2, tap_cb, LV_EVENT_CLICKED, NULL);
-  lv_obj_add_event_cb(screen3, tap_cb, LV_EVENT_CLICKED, NULL);
-  lv_obj_add_event_cb(screen4, tap_cb, LV_EVENT_CLICKED, NULL);
-  lv_obj_add_event_cb(screen5, tap_cb, LV_EVENT_CLICKED, NULL);
+
+  if (needs_mqtt_setup) {
+    Serial.println("MQTT not configured; showing setup screen in place of data screens");
+    Serial.print("Configure at: http://"); Serial.println(WiFi.localIP());
+    create_mqtt_setup_screen();
+    create_screen4();
+    set_pages(s4.chrome.dots, ".*");
+    lv_obj_add_event_cb(screen_setup, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screen4, tap_cb, LV_EVENT_CLICKED, NULL);
+  } else {
+    Serial.println("Creating oil tank UI...");
+    create_screen1();
+    create_screen2();
+    create_screen3();
+    create_screen4();
+    create_screen5();
+    lv_obj_add_event_cb(screen5, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screen1, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screen2, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screen3, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screen4, tap_cb, LV_EVENT_CLICKED, NULL);
+  }
+
+  // Auto-switch timer; load_screen() sets the period to match the active
+  // screen on every advance, including the initial load below.
+  auto_switch_timer = lv_timer_create(auto_switch_cb, SCREEN1_HOLD_MS, NULL);
+  load_screen(needs_mqtt_setup ? 0 : 1);
+  // Nothing to rotate to when the setup screen is the only one built.
+  if (needs_mqtt_setup && !weather_configured()) lv_timer_pause(auto_switch_timer);
+
   lv_timer_create(update_status_bars_cb, 1000, NULL);
 
   // NTP time sync
@@ -1568,6 +1611,7 @@ static void update_screen4() {
 }
 
 static void apply_leak_to(screen_chrome_t *ch, bool leak) {
+  if (!ch->ribbon) return;  // screen not built
   if (leak) {
     lv_obj_clear_flag(ch->ribbon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(ch->content, LV_ALIGN_TOP_MID, 0, 36 + 28);
@@ -1608,6 +1652,9 @@ static lv_color_t mqtt_dot_color() {
 }
 
 static void update_one_status_bar(status_bar_widgets_t *sb) {
+  // Tank and buying screens may not be built, so their widget
+  // pointers stay null while this 1Hz timer keeps running.
+  if (!sb->lbl_clock) return;
   // Clock
   time_t now = time(nullptr);
   if (now > 8 * 3600 * 2) {
@@ -1641,8 +1688,9 @@ static void update_status_bars_cb(lv_timer_t *t) {
   update_one_status_bar(&s1.chrome.sb);
   update_one_status_bar(&s2.chrome.sb);
   update_one_status_bar(&s3.chrome.sb);
-  update_one_status_bar(&buying_chrome.sb);
   update_one_status_bar(&s4.chrome.sb);
+  update_one_status_bar(&buying_chrome.sb);
+  update_one_status_bar(&setup_chrome.sb);
   // Re-evaluate expiry and midnight even if MQTT goes silent.
   static time_t last_minute = 0;
   time_t minute = time(nullptr) / 60;
@@ -1756,11 +1804,89 @@ void mqtt_callback(char* topic, byte* payload, unsigned int length) {
   }
 }
 
+static bool weather_configured() {
+  return strlen(weather_location) > 0;
+}
+
+// Renders a centred "you need to configure something" message into `parent`.
+// Shared by the WiFi and MQTT setup screens so the two look like one product.
+// Any of line1 / value1 / line2 / value2 may be NULL to omit that row.
+// `parent` is laid out as a centred flex column, so rows stack without any
+// hand-tuned pixel offsets and the block stays centred whatever it contains.
+static void build_setup_content(lv_obj_t *parent, const char *heading,
+                                const char *line1, const char *value1,
+                                const char *line2, const char *value2) {
+  const lv_coord_t text_w = SCREEN_WIDTH - 24;
+
+  lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(parent, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(parent, 10, LV_PART_MAIN);
+  lv_obj_set_style_pad_hor(parent, 12, LV_PART_MAIN);
+
+  lv_obj_t *h = lv_label_create(parent);
+  lv_label_set_text(h, heading);
+  lv_obj_set_style_text_font(h, &lv_font_montserrat_20, LV_PART_MAIN);
+  lv_obj_set_style_text_color(h, lv_color_hex(0xffb74d), LV_PART_MAIN);
+  lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+
+  // body text, then the value the user has to read off and type in
+  const char *rows[4] = { line1, value1, line2, value2 };
+  const bool  is_value[4] = { false, true, false, true };
+  for (int i = 0; i < 4; i++) {
+    if (!rows[i] || rows[i][0] == '\0') continue;
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, rows[i]);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, text_w);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    if (is_value[i]) {
+      lv_obj_set_style_text_font(l, &lv_font_montserrat_16, LV_PART_MAIN);
+      lv_obj_set_style_text_color(l, lv_color_hex(0x4ade80), LV_PART_MAIN);
+    } else {
+      lv_obj_set_style_text_font(l, &lv_font_montserrat_14, LV_PART_MAIN);
+      lv_obj_set_style_text_color(l, lv_color_hex(0xaaaaaa), LV_PART_MAIN);
+    }
+  }
+}
+
+// Shown while the WiFiManager captive portal is running. Both the SSID and the
+// address are read from the running system rather than typed in, so they can
+// never drift from what the device is actually serving.
 void show_setup_screen() {
-  lv_obj_clean(lv_scr_act());
-  lv_obj_t *label = lv_label_create(lv_scr_act());
-  lv_label_set_text(label, "Setup Mode\nConnect to WiFi:\nKeroTrack\nand visit 192.168.4.1");
-  lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
+  IPAddress ip = WiFi.softAPIP();
+  String addr = (ip == IPAddress(0, 0, 0, 0)) ? String(WM_DEFAULT_PORTAL_IP)
+                                              : ip.toString();
+  String url = String("http://") + addr;
+
+  lv_obj_t *scr = lv_scr_act();
+  lv_obj_clean(scr);
+  lv_obj_set_style_bg_color(scr, lv_color_hex(0x181c24), LV_PART_MAIN);
+  lv_obj_set_style_bg_grad_color(scr, lv_color_hex(0x232a34), LV_PART_MAIN);
+  lv_obj_set_style_bg_grad_dir(scr, LV_GRAD_DIR_VER, LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+  build_setup_content(scr, "WIFI NOT SET UP",
+                      "Connect your phone to the WiFi network:",
+                      DEFAULT_CAPTIVE_SSID,
+                      "Then open a browser to:",
+                      url.c_str());
+}
+
+// Stand in for screens 1..3 when no MQTT broker is configured. Built as a real
+// screen with chrome so the status bar and tap-to-advance behave as elsewhere.
+void create_mqtt_setup_screen() {
+  if (screen_setup) lv_obj_clean(screen_setup);
+  else screen_setup = lv_obj_create(NULL);
+  create_chrome(screen_setup, &setup_chrome, weather_configured() ? "*." : "");
+
+  String url = String("http://") + WiFi.localIP().toString();
+  build_setup_content(setup_chrome.content, "MQTT NOT SET UP",
+                      "No broker is configured, so no tank data can arrive.",
+                      NULL,
+                      "Open a browser to:",
+                      url.c_str());
 }
 
 void show_saved_screen() {
@@ -1791,6 +1917,7 @@ void show_setup_complete_screen() {
 
 static uint32_t hold_for(int screen) {
   switch (screen) {
+    case 0: return SETUP_HOLD_MS;
     case 1: return SCREEN1_HOLD_MS;
     case 2: return SCREEN2_HOLD_MS;
     case 3: return SCREEN3_HOLD_MS;
@@ -1800,13 +1927,22 @@ static uint32_t hold_for(int screen) {
 }
 
 static void load_screen(int n) {
-  current_screen = n;
-  switch (n) {
-    case 1: lv_scr_load(screen1); break;
-    case 2: lv_scr_load(screen2); break;
-    case 3: lv_scr_load(screen3); break;
-    case 5: lv_scr_load(screen5); break;
-    default: n = 4; lv_scr_load(screen4); break;
+  if (needs_mqtt_setup) {
+    // Only screen 0 (setup) and 4 (weather) were built; anything else is
+    // meaningless without tank data, so fall back to the setup screen.
+    if (n != 4 || !screen4) n = 0;
+    current_screen = n;
+    lv_scr_load(n == 4 ? screen4 : screen_setup);
+  } else {
+    if (n < 1 || n > 5) n = 1;
+    current_screen = n;
+    switch (n) {
+      case 1: lv_scr_load(screen1); break;
+      case 2: lv_scr_load(screen2); break;
+      case 3: lv_scr_load(screen3); break;
+      case 4: lv_scr_load(screen4); break;
+      default: lv_scr_load(screen5); break;
+    }
   }
   if (auto_switch_timer) {
     lv_timer_set_period(auto_switch_timer, hold_for(n));
@@ -1815,8 +1951,14 @@ static void load_screen(int n) {
 }
 
 void switch_screen() {
-  int next = current_screen + 1;
-  if (next > 5) next = 1;
+  int next;
+  if (needs_mqtt_setup) {
+    // Setup screen alternates with weather; with weather off it stands alone.
+    next = (current_screen == 0 && weather_configured()) ? 4 : 0;
+  } else {
+    next = current_screen + 1;
+    if (next > 5) next = 1;
+  }
   load_screen(next);
 }
 
